@@ -1,0 +1,31 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+.scratch/
+
+# Локальные настройки и секреты
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.token
+*.secret
+*.secrets
+*.credentials
+credentials*
+secrets*
+
+# Временные файлы и системные артефакты
+*.log
+*.tmp
+*.swp
+.DS_Store

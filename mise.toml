@@ -1,0 +1,97 @@
+[settings]
+experimental = true
+
+[tools]
+python = "3.13.18"
+java = "temurin-21.0.13+9.0.LTS"
+node = "22.24.0"
+uv = "0.13.15"
+pitchfork = "2.38.0"
+hk = "2.16.0"
+
+[tasks.install]
+description = "Установить зависимости всех частей проекта"
+run = ["uv sync --project backend --locked", "npm ci --prefix api", "npm ci --prefix frontend", "npm --prefix frontend exec -- playwright install chromium", "hk install --mise"]
+
+[tasks.gen]
+description = "Сгенерировать openapi.yaml из TypeSpec и TypeScript-SDK из openapi.yaml"
+run = ["npm run compile --prefix api", "npm run generate:sdk --prefix api"]
+
+[tasks."gen:check"]
+description = "gen и проверка, что сгенерированные файлы не разошлись с контрактом"
+run = "scripts/check-generated.sh"
+
+[tasks."lint:backend"]
+description = "ruff: проверка стиля бекенда"
+dir = "backend"
+run = ["uv run --locked ruff check", "uv run --locked ruff format --check"]
+
+[tasks."lint:frontend"]
+description = "ESLint и Prettier: проверка стиля фронтенда"
+run = "npm run lint --prefix frontend"
+
+[tasks.lint]
+description = "Линтеры всех частей проекта"
+depends = ["lint:backend", "lint:frontend"]
+
+[tasks."format:backend"]
+description = "ruff: исправить стиль бекенда"
+dir = "backend"
+run = ["uv run --locked ruff check --fix", "uv run --locked ruff format"]
+
+[tasks."format:frontend"]
+description = "ESLint --fix и Prettier: исправить стиль фронтенда"
+run = "npm run format --prefix frontend"
+
+[tasks.format]
+description = "Отформатировать все части проекта"
+depends = ["format:backend", "format:frontend"]
+
+[tasks."typecheck:backend"]
+description = "mypy --strict: проверка типов бекенда"
+dir = "backend"
+run = "uv run --locked mypy"
+
+[tasks."typecheck:frontend"]
+description = "tsc: проверка типов фронтенда"
+run = "npm run typecheck --prefix frontend"
+
+[tasks.typecheck]
+description = "Проверка типов всех частей проекта"
+depends = ["typecheck:backend", "typecheck:frontend"]
+
+[tasks."test:backend"]
+description = "pytest: дымовой тест и проверка контракта"
+run = "uv run --project backend --locked pytest"
+
+[tasks."test:frontend"]
+description = "Vitest: дымовой тест рендера"
+run = "npm test --prefix frontend"
+
+[tasks."test:e2e"]
+description = "Playwright: сквозной сценарий с реальным FastAPI"
+run = "npm run test:e2e --prefix frontend"
+
+[tasks.test]
+description = "Запустить все тесты"
+depends = ["test:backend", "test:frontend", "test:e2e"]
+
+[tasks.build]
+description = "Собрать фронтенд"
+run = "npm run build --prefix frontend"
+
+[tasks.check]
+description = "Все проверки по порядку: то же самое запускает CI"
+run = [{ task = "gen:check" }, { task = "lint" }, { task = "typecheck" }, { task = "test" }, { task = "build" }]
+
+[daemons.backend]
+run = "exec uv run --project backend --locked uvicorn backend.app:create_app --factory --reload --port 8000"
+ready_port = 8000
+
+[daemons.frontend]
+run = "exec npm run dev --prefix frontend -- --port 5173 --strictPort"
+ready_port = 5173
+
+[tasks.dev]
+description = "Запустить бекенд и фронтенд как фоновые daemons (статус: mise daemons, остановка: mise daemons stop)"
+run = "mise daemons start"

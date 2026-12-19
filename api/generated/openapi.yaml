@@ -1,0 +1,445 @@
+openapi: 3.0.0
+info:
+  title: Календарь звонков
+  version: 0.0.0
+tags: []
+paths:
+  /bookings:
+    post:
+      operationId: createBooking
+      description: Создание записи на выбранный свободный слот.
+      parameters: []
+      responses:
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingConfirmation'
+        '400':
+          description: The server could not understand the request due to invalid syntax.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: The server cannot find the requested resource.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: The request conflicts with the current state of the server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRequest'
+        description: Данные выбранного типа, слота и гостя.
+  /health:
+    get:
+      operationId: getHealth
+      description: Проверка того, что приложение поднято и отвечает.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /meeting-types:
+    get:
+      operationId: getMeetingTypes
+      description: Список типов встреч в порядке создания.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MeetingType'
+        '500':
+          description: Server error
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    post:
+      operationId: createMeetingType
+      description: Создание типа встречи владельцем.
+      parameters: []
+      responses:
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingType'
+        '400':
+          description: The server could not understand the request due to invalid syntax.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: The request conflicts with the current state of the server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeetingType'
+        description: Поля создаваемого типа встречи.
+  /meeting-types/{meetingTypeId}/slots:
+    get:
+      operationId: getMeetingTypeSlots
+      description: Доступные даты и слоты для выбранного типа встречи.
+      parameters:
+        - name: meetingTypeId
+          in: path
+          required: true
+          description: Идентификатор типа встречи.
+          schema:
+            type: string
+            pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Availability'
+        '404':
+          description: The server cannot find the requested resource.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '500':
+          description: Server error
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /owner/upcoming-meetings:
+    get:
+      operationId: getOwnerUpcomingMeetings
+      description: Ближайшие встречи владельца в хронологическом порядке.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UpcomingMeeting'
+        '500':
+          description: Server error
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+components:
+  schemas:
+    ApiError:
+      type: object
+      required:
+        - code
+      properties:
+        code:
+          $ref: '#/components/schemas/ApiErrorCode'
+        fieldErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+    ApiErrorCode:
+      type: string
+      enum:
+        - MALFORMED_JSON
+        - VALIDATION_FAILED
+        - MEETING_TYPE_ID_TAKEN
+        - MEETING_TYPE_NOT_FOUND
+        - OUTSIDE_BOOKING_WINDOW
+        - INVALID_SLOT
+        - SLOT_TAKEN
+        - INTERNAL_ERROR
+    Availability:
+      type: object
+      required:
+        - meetingTypeId
+        - timeZone
+        - days
+      properties:
+        meetingTypeId:
+          type: string
+          description: Идентификатор выбранного типа встречи.
+        timeZone:
+          type: string
+          pattern: ^Europe/Berlin$
+          description: Часовой пояс календаря.
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailabilityDay'
+          description: Даты окна бронирования в порядке возрастания.
+    AvailabilityDay:
+      type: object
+      required:
+        - date
+        - slots
+      properties:
+        date:
+          type: string
+          format: date
+          description: Локальная календарная дата в Europe/Berlin.
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailabilitySlot'
+          description: Свободные интервалы на эту дату.
+    AvailabilitySlot:
+      type: object
+      required:
+        - startsAt
+        - endsAt
+      properties:
+        startsAt:
+          type: string
+          format: date-time
+          description: Начало интервала в UTC.
+        endsAt:
+          type: string
+          format: date-time
+          description: Конец интервала в UTC.
+    BookingConfirmation:
+      type: object
+      required:
+        - id
+        - meetingTypeId
+        - meetingTypeTitle
+        - startsAt
+        - endsAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUID v4 созданной записи.
+        meetingTypeId:
+          type: string
+          description: ID типа встречи.
+        meetingTypeTitle:
+          type: string
+          description: Название типа встречи.
+        startsAt:
+          type: string
+          format: date-time
+          description: Начало записи в UTC.
+        endsAt:
+          type: string
+          format: date-time
+          description: Конец записи в UTC.
+    BookingRequest:
+      type: object
+      required:
+        - meetingTypeId
+        - startsAt
+        - guestName
+      properties:
+        meetingTypeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+          description: ID выбранного типа встречи.
+        startsAt:
+          type: string
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
+          format: date-time
+          description: Начало выбранного слота в UTC с точностью до секунды.
+        guestName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: .*\S.*
+          description: Имя гостя после очистки должно содержать от 1 до 120 символов.
+    FieldError:
+      type: object
+      required:
+        - field
+        - code
+      properties:
+        field:
+          type: string
+        code:
+          $ref: '#/components/schemas/FieldErrorCode'
+    FieldErrorCode:
+      type: string
+      enum:
+        - REQUIRED
+        - INVALID_FORMAT
+        - OUT_OF_RANGE
+        - ALREADY_EXISTS
+    HealthStatus:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+    MeetingType:
+      type: object
+      required:
+        - id
+        - title
+        - description
+        - durationMinutes
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: .*\S.*
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          pattern: .*\S.*
+        durationMinutes:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 480
+    UpcomingMeeting:
+      type: object
+      required:
+        - id
+        - meetingTypeId
+        - meetingTypeTitle
+        - guestName
+        - startsAt
+        - endsAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUID v4 бронирования.
+        meetingTypeId:
+          type: string
+          description: ID типа встречи.
+        meetingTypeTitle:
+          type: string
+          description: Название типа встречи.
+        guestName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: .*\S.*
+          description: Имя гостя после очистки.
+        startsAt:
+          type: string
+          format: date-time
+          description: Начало встречи в UTC.
+        endsAt:
+          type: string
+          format: date-time
+          description: Конец встречи в UTC.
+servers:
+  - url: /api
+    description: 'Префикс API: совпадает с прокси Vite и маршрутами бекенда'
+    variables: {}

@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+    "target": "es2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "esnext",
+    "types": ["vite/client"],
+    "allowArbitraryExtensions": true,
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+
+    /* Linting */
+    // Выключено ради сгенерированного SDK (src/api/generated): в нём есть неиспользуемые
+    // импорты и параметры. В собственном коде это ловит ESLint (no-unused-vars).
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    // Выключено ради сгенерированного SDK (src/api/generated): его runtime.ts использует
+    // свойства в параметрах конструктора, которые эта опция запрещает.
+    "erasableSyntaxOnly": false,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src"]
+}

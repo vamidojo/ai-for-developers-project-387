@@ -1,0 +1,29 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+local const generated = List("frontend/src/api/generated/**", "api/generated/**")
+
+hooks {
+  ["pre-commit"] {
+    steps {
+      ["lint-backend"] {
+        glob = List("backend/**/*.py", "backend/pyproject.toml")
+        check = "mise run lint:backend"
+        fix = "mise run format:backend"
+        stage = List("backend/**/*.py")
+      }
+      ["lint-frontend"] {
+        glob = List("frontend/**/*.ts", "frontend/**/*.tsx", "frontend/**/*.json", "frontend/**/*.css")
+        exclude = generated
+        check = "mise run lint:frontend"
+        fix = "mise run format:frontend"
+        stage = List("frontend/**/*.ts", "frontend/**/*.tsx", "frontend/**/*.json", "frontend/**/*.css")
+      }
+    }
+  }
+  ["commit-msg"] {
+    steps {
+      ["conventional-commit"] = Builtins.check_conventional_commit
+    }
+  }
+}
