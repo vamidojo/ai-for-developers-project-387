@@ -137,12 +137,17 @@ def _implement_spec_number(body: str) -> int | None:
     if canonical is not None:
         return int(canonical.group(1))
     source_request = re.match(
-        r"Запусти скилл implement-spec для согласованной спецификации[ \t]+"
-        r"#([1-9][0-9]*)[ \t]+и связанных с ней тикетов\.(?:[ \t]*\r?\n|[ \t]*$)",
+        rf"Запусти скилл implement-spec для согласованной[ \t\r\n]+"
+        rf"спецификации[ \t\r\n]+(?:#(?P<number>[1-9][0-9]*)|"
+        rf"https://github\.com/{re.escape(REPOSITORY)}/issues/"
+        rf"(?P<link_number>[1-9][0-9]*))[ \t]+и связанных с ней тикетов\."
+        rf"(?:[ \t]*\r?\n|[ \t]*$)",
         command,
         re.IGNORECASE,
     )
-    return int(source_request.group(1)) if source_request is not None else None
+    if source_request is None:
+        return None
+    return int(source_request.group("number") or source_request.group("link_number"))
 
 
 def _event_decision(

@@ -111,6 +111,38 @@ class EventFilteringTests(unittest.TestCase):
         self.assertEqual("accepted", reason)
         self.assertEqual("implement_spec", intent)
 
+    def test_owner_can_call_implement_spec_with_a_repository_issue_url(self) -> None:
+        body = (
+            "/junie Запусти скилл implement-spec для согласованной\n"
+            "спецификации https://github.com/vamidojo/ai-for-developers-project-387/issues/5 "
+            "и связанных с ней тикетов."
+        )
+
+        allowed, reason, intent = decide_event(
+            "interactive", interactive_event(body), LABELS
+        )
+
+        self.assertTrue(allowed)
+        self.assertEqual("accepted", reason)
+        self.assertEqual("implement_spec", intent)
+
+    def test_implement_spec_requires_a_link_to_an_issue_in_this_repository(self) -> None:
+        for reference in (
+            "https://github.com/another-owner/another-repo/issues/5",
+            "https://github.com/vamidojo/ai-for-developers-project-387/pull/5",
+        ):
+            with self.subTest(reference=reference):
+                body = (
+                    "/junie Запусти скилл implement-spec для согласованной "
+                    f"спецификации {reference} и связанных с ней тикетов."
+                )
+                allowed, reason, intent = decide_event(
+                    "interactive", interactive_event(body), LABELS
+                )
+                self.assertTrue(allowed)
+                self.assertEqual("accepted", reason)
+                self.assertEqual("general", intent)
+
     def test_only_exact_command_prefix_is_accepted(self) -> None:
         for body in ("please /junie", "/junie-agent", "/junieish", " /junie /triage"):
             with self.subTest(body=body):
@@ -184,7 +216,11 @@ class EventFilteringTests(unittest.TestCase):
 
 class ImplementationContextTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.trigger_body = "/junie /implement-spec #5"
+        self.trigger_body = (
+            "/junie Запусти скилл implement-spec для согласованной\n"
+            "спецификации https://github.com/vamidojo/ai-for-developers-project-387/issues/5 "
+            "и связанных с ней тикетов."
+        )
         self.event = interactive_event(
             self.trigger_body,
             issue_data=issue(number=3, title="Add a public booking note"),
