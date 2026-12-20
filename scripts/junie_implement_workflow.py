@@ -9,8 +9,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -23,6 +25,7 @@ DEFAULT_MODEL = "gpt-6.1-terra"
 MAX_CHANGED_FILES = 100
 MAX_PATCH_BYTES = 10 * 1024 * 1024
 MAX_RESULT_FIELD = 4_000
+MAX_RESULT_FILE_BYTES = 64 * 1024
 PROTECTED_PATHS = {
     "AGENTS.md",
     "REVIEW.md",
@@ -274,7 +277,9 @@ def _install_allowlist(context_file: Path) -> None:
     config_path.chmod(0o600)
 
 
-def _implementation_prompt(context_file: Path, context: dict[str, Any]) -> str:
+def _implementation_prompt(
+    context_file: Path, report_file: Path, context: dict[str, Any]
+) -> str:
     specification = context["specification"]
     ticket_numbers = ", ".join(str(ticket["number"]) for ticket in context["tickets"])
     return "\n".join(
@@ -292,68 +297,88 @@ def _implementation_prompt(context_file: Path, context: dict[str, Any]) -> str:
             "Do not commit, push, create a PR, call GitHub APIs, or access external MCP tools.",
             "Use only the allowlisted mise commands to inspect and test the project; run focused tests and",
             "mise run check where practical, and do not claim a check passed unless it actually ran.",
-            "Return only a JSON object with nonempty string fields: summary, risk, rollback.",
+            f"Write the implementation report to this exact file: {report_file.resolve()}",
+            "Write UTF-8 JSON with exactly these nonempty string fields: summary, risk, rollback.",
+            "The workflow reads the report file, not your final response or stdout.",
             "Explain the user-visible change, affected behavior/users, and a Git revert plus recovery check.",
         ]
     )
 
 
-def _parse_agent_result(stdout: str) -> dict[str, str]:
+def _parse_implementation_report(report_file: Path) -> dict[str, str]:
+    if report_file.is_symlink():
+        raise WorkflowError("Junie implementation report is not a regular file")
+    if not report_file.is_file():
+        raise WorkflowError("Junie implementation report is missing or unreadable")
     try:
-        envelope = json.loads(stdout)
-    except json.JSONDecodeError:
-        raise WorkflowError("Junie result envelope is invalid JSON") from None
-    if not isinstance(envelope, dict):
-        raise WorkflowError("Junie result envelope is not a JSON object")
-    if "result" not in envelope:
-        raise WorkflowError("Junie result envelope is missing result")
-
-    raw_result = envelope["result"]
-    if not isinstance(raw_result, str):
-        raise WorkflowError(
-            f"Junie result field is not a string (got {_json_type_name(raw_result)})"
-        )
-    raw_result = raw_result.strip()
-    fenced_result = re.fullmatch(
-        r"```json[ \t]*\r?\n(?P<json>.*?)\r?\n```",
-        raw_result,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if fenced_result is not None:
-        raw_result = fenced_result.group("json")
+        with report_file.open("rb") as source:
+            raw_report = source.read(MAX_RESULT_FILE_BYTES + 1)
+    except OSError:
+        raise WorkflowError("Junie implementation report is missing or unreadable") from None
+    if len(raw_report) > MAX_RESULT_FILE_BYTES:
+        raise WorkflowError("Junie implementation report exceeds the maximum size")
     try:
-        result = json.loads(raw_result)
+        report_text = raw_report.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkflowError("Junie implementation report is not valid UTF-8") from None
+    try:
+        result = json.loads(report_text)
     except json.JSONDecodeError:
-        raise WorkflowError("Junie result payload is invalid JSON") from None
+        raise WorkflowError("Junie implementation report is invalid JSON") from None
     if not isinstance(result, dict):
-        raise WorkflowError("Junie result payload is not a JSON object")
+        raise WorkflowError("Junie implementation report is not a JSON object")
 
     required_fields = ("summary", "risk", "rollback")
     missing_fields = [key for key in required_fields if key not in result]
     if missing_fields:
         raise WorkflowError(
-            "Junie result payload is missing required fields: "
+            "Junie implementation report is missing required fields: "
             + ", ".join(missing_fields)
         )
     if any(key not in required_fields for key in result):
-        raise WorkflowError("Junie result payload contains unexpected fields")
+        raise WorkflowError("Junie implementation report contains unexpected fields")
 
     validated: dict[str, str] = {}
     for key in required_fields:
         value = result.get(key)
         if not isinstance(value, str):
             raise WorkflowError(
-                f"Junie result field '{key}' is not a string "
+                f"Junie implementation report field '{key}' is not a string "
                 f"(got {_json_type_name(value)})"
             )
         if not value.strip():
-            raise WorkflowError(f"Junie result field '{key}' is empty")
+            raise WorkflowError(f"Junie implementation report field '{key}' is empty")
         if len(value) > MAX_RESULT_FIELD:
             raise WorkflowError(
-                f"Junie result field '{key}' exceeds the maximum length"
+                f"Junie implementation report field '{key}' exceeds the maximum length"
             )
         validated[key] = value.strip()
     return validated
+
+
+def _indexed_paths_under(workspace: Path, directory: Path) -> list[str]:
+    relative_directory = directory.relative_to(workspace).as_posix()
+    raw = _run_git(
+        workspace, "ls-files", "--cached", "-z", "--", relative_directory
+    )
+    prefix = f"{relative_directory}/"
+    return [
+        path
+        for path in (os.fsdecode(item) for item in raw.split(b"\0") if item)
+        if path == relative_directory or path.startswith(prefix)
+    ]
+
+
+def _remove_report_directory(directory: Path) -> None:
+    try:
+        if directory.is_symlink():
+            directory.unlink()
+        elif directory.exists():
+            shutil.rmtree(directory)
+    except OSError:
+        raise WorkflowError(
+            "Could not remove temporary implementation report directory"
+        ) from None
 
 
 def _json_type_name(value: Any) -> str:
@@ -415,39 +440,56 @@ def run_implementation(
 
     _install_allowlist(context_file)
     try:
-        process = subprocess.run(
-            [
-                "junie",
-                "--auth",
-                api_key,
-                "--model",
-                model,
-                "--effort",
-                "medium",
-                "--trust-project",
-                "--mcp-default-locations",
-                "false",
-                "--skip-update-check",
-                "--max-steps=40",
-                "--project",
-                str(workspace),
-                "--output-format",
-                "json",
-                "--task",
-                _implementation_prompt(context_file, context),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=1_200,
-            env=environment,
-            cwd=workspace,
+        report_directory = Path(
+            tempfile.mkdtemp(prefix="junie-implementation-report-", dir=workspace)
         )
-    except subprocess.TimeoutExpired as error:
-        raise WorkflowError("Junie exceeded the implementation time limit") from error
-    if process.returncode != 0:
-        raise WorkflowError(f"Junie CLI failed with exit code {process.returncode}")
-    result = _parse_agent_result(process.stdout)
+    except OSError:
+        raise WorkflowError(
+            "Could not create temporary implementation report directory"
+        ) from None
+    report_file = report_directory / "report.json"
+    try:
+        try:
+            process = subprocess.run(
+                [
+                    "junie",
+                    "--auth",
+                    api_key,
+                    "--model",
+                    model,
+                    "--effort",
+                    "medium",
+                    "--trust-project",
+                    "--mcp-default-locations",
+                    "false",
+                    "--skip-update-check",
+                    "--max-steps=40",
+                    "--project",
+                    str(workspace),
+                    "--task",
+                    _implementation_prompt(context_file, report_file, context),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=1_200,
+                env=environment,
+                cwd=workspace,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise WorkflowError("Junie exceeded the implementation time limit") from error
+        if process.returncode != 0:
+            raise WorkflowError(f"Junie CLI failed with exit code {process.returncode}")
+        if report_directory.is_symlink():
+            raise WorkflowError(
+                "Junie implementation report directory was replaced"
+            )
+        result = _parse_implementation_report(report_file)
+        if _indexed_paths_under(workspace, report_directory):
+            raise WorkflowError("Junie must not add its report file to the Git index")
+    finally:
+        _remove_report_directory(report_directory)
+
     if _git_text(workspace, "rev-parse", "HEAD") != base_sha:
         raise WorkflowError("Junie must not create commits; checkout HEAD changed")
 

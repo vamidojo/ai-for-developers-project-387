@@ -31,7 +31,7 @@ from scripts.junie_implement_workflow import (
     _untracked_paths,
     _validate_changed_paths,
     _validate_context,
-    _parse_agent_result,
+    _parse_implementation_report,
     apply_implementation_patch,
     publish_implementation,
     run_implementation,
@@ -167,10 +167,16 @@ class ContextAndPromptTests(unittest.TestCase):
         self,
     ) -> None:
         context = implementation_context()
-        prompt = _implementation_prompt(Path("/tmp/issue-context.json"), context)
+        prompt = _implementation_prompt(
+            Path("/tmp/issue-context.json"),
+            Path("/tmp/implementation-report/report.json"),
+            context,
+        )
 
         self.assertIn("implement-spec skill", prompt)
         self.assertIn("follow TDD", prompt)
+        self.assertIn("/tmp/implementation-report/report.json", prompt)
+        self.assertIn("not your final response or stdout", prompt)
         self.assertIn("Do not commit, push, create a PR", prompt)
         self.assertIn("GitHub APIs", prompt)
         self.assertNotIn("Use the repository code read-only", prompt)
@@ -376,84 +382,102 @@ class PatchValidationTests(unittest.TestCase):
             self.assertIn("Booking creation and owner display", pr_body)
 
 
-class AgentResultParsingTests(unittest.TestCase):
+class ImplementationReportTests(unittest.TestCase):
     def setUp(self) -> None:
         self.result = {
-            "summary": "Add an approved booking behavior.",
+            "summary": "Изменён согласованный сценарий записи.",
             "risk": "The booking flow changes.",
             "rollback": "Revert the commit and recheck booking.",
         }
 
-    def test_parse_agent_result_accepts_plain_json(self) -> None:
-        stdout = json.dumps({"result": json.dumps(self.result)})
+    def test_report_file_accepts_utf8_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            report_file = Path(temp) / "report.json"
+            report_file.write_text(
+                json.dumps(self.result, ensure_ascii=False), encoding="utf-8"
+            )
 
-        self.assertEqual(self.result, _parse_agent_result(stdout))
+            self.assertEqual(self.result, _parse_implementation_report(report_file))
 
-    def test_parse_agent_result_accepts_a_markdown_json_fence(self) -> None:
-        stdout = json.dumps({"result": f"```json\n{json.dumps(self.result)}\n```"})
+    def test_report_file_rejects_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            outside_file = root / "outside.json"
+            outside_file.write_text(json.dumps(self.result), encoding="utf-8")
+            report_file = root / "report.json"
+            report_file.symlink_to(outside_file)
 
-        self.assertEqual(self.result, _parse_agent_result(stdout))
+            with self.assertRaisesRegex(
+                WorkflowError, "Junie implementation report is not a regular file"
+            ):
+                _parse_implementation_report(report_file)
 
-    def test_parse_agent_result_reports_safe_failure_stage(self) -> None:
-        invalid_outputs = (
-            ("outer-secret", "Junie result envelope is invalid JSON"),
-            (json.dumps(["outer-secret"]), "Junie result envelope is not a JSON object"),
-            (
-                json.dumps({"token": "outer-secret"}),
-                "Junie result envelope is missing result",
-            ),
-            (
-                json.dumps({"result": {"token": "inner-secret"}}),
-                "Junie result field is not a string (got object)",
-            ),
-            (
-                json.dumps({"result": "inner-secret"}),
-                "Junie result payload is invalid JSON",
-            ),
-            (
-                json.dumps({"result": json.dumps(["inner-secret"])}),
-                "Junie result payload is not a JSON object",
-            ),
-        )
+    def test_report_file_rejects_missing_unreadable_and_invalid_content(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report_file = root / "report.json"
+            invalid_files = (
+                ("missing", "Junie implementation report is missing or unreadable"),
+                ("invalid-utf8", "Junie implementation report is not valid UTF-8"),
+                ("invalid-json", "Junie implementation report is invalid JSON"),
+                ("non-object", "Junie implementation report is not a JSON object"),
+                (
+                    "oversized",
+                    "Junie implementation report exceeds the maximum size",
+                ),
+            )
 
-        for stdout, expected_message in invalid_outputs:
-            with self.subTest(expected_message=expected_message):
-                with self.assertRaises(WorkflowError) as raised:
-                    _parse_agent_result(stdout)
-                self.assertEqual(expected_message, str(raised.exception))
-                self.assertNotIn("outer-secret", str(raised.exception))
-                self.assertNotIn("inner-secret", str(raised.exception))
+            for content, expected_message in invalid_files:
+                with self.subTest(expected_message=expected_message):
+                    if content == "missing":
+                        report_file.unlink(missing_ok=True)
+                    elif content == "invalid-utf8":
+                        report_file.write_bytes(b"\xff")
+                    elif content == "invalid-json":
+                        report_file.write_text("private report text", encoding="utf-8")
+                    elif content == "non-object":
+                        report_file.write_text("[]", encoding="utf-8")
+                    else:
+                        report_file.write_bytes(
+                            b" " * (workflow.MAX_RESULT_FILE_BYTES + 1)
+                        )
+                    with self.assertRaises(WorkflowError) as raised:
+                        _parse_implementation_report(report_file)
+                    self.assertEqual(expected_message, str(raised.exception))
+                    self.assertNotIn("private report text", str(raised.exception))
 
-    def test_parse_agent_result_reports_schema_errors_without_values(self) -> None:
+    def test_report_file_reports_schema_errors_without_values(self) -> None:
         invalid_payloads = (
             (
                 {"summary": "Summary", "token": "field-secret"},
-                "Junie result payload is missing required fields: risk, rollback",
+                "Junie implementation report is missing required fields: risk, rollback",
             ),
             (
                 {**self.result, "token": "field-secret"},
-                "Junie result payload contains unexpected fields",
+                "Junie implementation report contains unexpected fields",
             ),
             (
                 {**self.result, "summary": ""},
-                "Junie result field 'summary' is empty",
+                "Junie implementation report field 'summary' is empty",
             ),
             (
                 {**self.result, "summary": "x" * (workflow.MAX_RESULT_FIELD + 1)},
-                "Junie result field 'summary' exceeds the maximum length",
+                "Junie implementation report field 'summary' exceeds the maximum length",
             ),
         )
 
-        for payload, expected_message in invalid_payloads:
-            with self.subTest(expected_message=expected_message):
-                stdout = json.dumps({"result": json.dumps(payload)})
-                with self.assertRaises(WorkflowError) as raised:
-                    _parse_agent_result(stdout)
-                self.assertEqual(expected_message, str(raised.exception))
-                self.assertNotIn("field-secret", str(raised.exception))
-                self.assertNotIn("x" * 32, str(raised.exception))
+        with tempfile.TemporaryDirectory() as temp:
+            report_file = Path(temp) / "report.json"
+            for payload, expected_message in invalid_payloads:
+                with self.subTest(expected_message=expected_message):
+                    report_file.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(WorkflowError) as raised:
+                        _parse_implementation_report(report_file)
+                    self.assertEqual(expected_message, str(raised.exception))
+                    self.assertNotIn("field-secret", str(raised.exception))
+                    self.assertNotIn("x" * 32, str(raised.exception))
 
-    def test_parse_agent_result_reports_invalid_field_types_without_values(self) -> None:
+    def test_report_file_reports_invalid_field_types_without_values(self) -> None:
         invalid_values = (
             (None, "null"),
             (False, "boolean"),
@@ -462,85 +486,109 @@ class AgentResultParsingTests(unittest.TestCase):
             ({"value": "field-secret"}, "object"),
         )
 
-        for value, type_name in invalid_values:
-            with self.subTest(type_name=type_name):
-                payload = {**self.result, "summary": value}
-                stdout = json.dumps({"result": json.dumps(payload)})
-                expected_message = (
-                    f"Junie result field 'summary' is not a string (got {type_name})"
-                )
-                with self.assertRaises(WorkflowError) as raised:
-                    _parse_agent_result(stdout)
-                self.assertEqual(expected_message, str(raised.exception))
-                self.assertNotIn("field-secret", str(raised.exception))
+        with tempfile.TemporaryDirectory() as temp:
+            report_file = Path(temp) / "report.json"
+            for value, type_name in invalid_values:
+                with self.subTest(type_name=type_name):
+                    payload = {**self.result, "summary": value}
+                    report_file.write_text(json.dumps(payload), encoding="utf-8")
+                    expected_message = (
+                        "Junie implementation report field 'summary' is not a string "
+                        f"(got {type_name})"
+                    )
+                    with self.assertRaises(WorkflowError) as raised:
+                        _parse_implementation_report(report_file)
+                    self.assertEqual(expected_message, str(raised.exception))
+                    self.assertNotIn("field-secret", str(raised.exception))
 
 
 class JunieExecutionTests(unittest.TestCase):
-    def test_agent_has_write_workspace_but_no_github_tokens_or_mcp(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            workspace = root / "repo"
-            init_repository(workspace)
-            fenced_workspace = root / "fenced-repo"
-            init_repository(fenced_workspace)
-            context_file = root / "context.json"
-            context_file.write_text(
-                json.dumps(implementation_context()), encoding="utf-8"
-            )
-            patch_file = root / "implementation.patch"
-            metadata_file = root / "metadata.json"
-            home = root / "home"
-            home.mkdir()
-            calls: list[dict[str, object]] = []
-            original_run = subprocess.run
+    def _fixture(self, root: Path):
+        workspace = root / "repo"
+        init_repository(workspace)
+        context_file = root / "context.json"
+        context_file.write_text(
+            json.dumps(implementation_context()), encoding="utf-8"
+        )
+        patch_file = root / "implementation.patch"
+        metadata_file = root / "metadata.json"
+        home = root / "home"
+        home.mkdir()
+        environment = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(home),
+            "JUNIE_API_KEY": "test-only-api-key",
+            "JUNIE_CLI_VERSION": JUNIE_VERSION,
+            "JUNIE_CLI_BUILD": JUNIE_BUILD,
+            "JUNIE_MODEL": DEFAULT_MODEL,
+            "GITHUB_RUN_ID": "912",
+        }
+        return workspace, context_file, patch_file, metadata_file, environment
 
-            def fake_run(command, **kwargs):
-                if command[0] != "junie":
-                    return original_run(command, **kwargs)
-                calls.append({"command": command, "env": kwargs.get("env")})
-                if command[1] == "--version":
-                    return subprocess.CompletedProcess(
-                        command,
-                        0,
-                        stdout=f"Junie version: {JUNIE_VERSION} ({JUNIE_BUILD})",
-                    )
-                agent_workspace = Path(kwargs["cwd"])
-                (agent_workspace / "src").mkdir(exist_ok=True)
-                (agent_workspace / "src" / "booking.py").write_text(
-                    "def create_booking():\n    return True\n", encoding="utf-8"
-                )
-                result_json = json.dumps(
-                    {
-                        "summary": "Add an approved booking behavior.",
-                        "risk": "The booking flow changes.",
-                        "rollback": "Revert the commit and recheck booking.",
-                    }
-                )
-                agent_calls = [
-                    call for call in calls if call["command"][1] != "--version"
-                ]
-                raw_result = (
-                    f"```json\n{result_json}\n```"
-                    if len(agent_calls) == 2
-                    else result_json
-                )
+    def _agent_stub(self, report_mode: str, stage_report: bool = False):
+        calls: list[dict[str, object]] = []
+        prompts: list[str] = []
+        original_run = subprocess.run
+
+        def fake_run(command, **kwargs):
+            if command[0] != "junie":
+                return original_run(command, **kwargs)
+            calls.append({"command": command, "env": kwargs.get("env")})
+            if command[1] == "--version":
                 return subprocess.CompletedProcess(
                     command,
                     0,
-                    stdout=json.dumps({"result": raw_result}),
+                    stdout=f"Junie version: {JUNIE_VERSION} ({JUNIE_BUILD})",
                 )
+            agent_workspace = Path(kwargs["cwd"])
+            (agent_workspace / "src").mkdir(exist_ok=True)
+            (agent_workspace / "src" / "booking.py").write_text(
+                "def create_booking():\n    return True\n", encoding="utf-8"
+            )
+            task = command[command.index("--task") + 1]
+            prompts.append(task)
+            marker = "Write the implementation report to this exact file: "
+            report_path = Path(task.split(marker, 1)[1].splitlines()[0])
+            self.assertTrue(report_path.is_relative_to(agent_workspace))
+            if report_mode == "valid":
+                report_path.write_text(
+                    json.dumps(
+                        {
+                            "summary": "Add an approved booking behavior.",
+                            "risk": "The booking flow changes.",
+                            "rollback": "Revert the commit and recheck booking.",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                if stage_report:
+                    original_run(
+                        [
+                            "git",
+                            "-C",
+                            str(agent_workspace),
+                            "add",
+                            "--",
+                            str(report_path.relative_to(agent_workspace)),
+                        ],
+                        check=True,
+                    )
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="final response is deliberately not JSON",
+            )
 
-            environment = {
-                "PATH": os.environ.get("PATH", ""),
-                "HOME": str(home),
-                "JUNIE_API_KEY": "test-only-api-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-                "GITHUB_RUN_ID": "912",
-                "GITHUB_TOKEN": "must-not-reach-agent",
-            }
-            # The test includes a GITHUB_TOKEN to prove the agent gate rejects it.
+        return fake_run, calls, prompts
+
+    def test_agent_reads_report_file_and_ignores_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace, context_file, patch_file, metadata_file, environment = (
+                self._fixture(root)
+            )
+            fake_run, calls, prompts = self._agent_stub("valid")
+            environment["GITHUB_TOKEN"] = "must-not-reach-agent"
             with (
                 patch.dict(os.environ, environment, clear=True),
                 patch.object(workflow.subprocess, "run", side_effect=fake_run),
@@ -560,44 +608,73 @@ class JunieExecutionTests(unittest.TestCase):
                 )
 
             self.assertEqual("912", str(metadata["run_id"]))
+            self.assertEqual(["src/booking.py"], metadata["changed_paths"])
             self.assertTrue(patch_file.is_file())
             self.assertTrue(metadata_file.is_file())
+            self.assertNotIn(b"report.json", patch_file.read_bytes())
+            self.assertEqual([], list(workspace.glob("junie-implementation-report-*")))
+            agent_calls = [call for call in calls if call["command"][1] != "--version"]
+            self.assertEqual(1, len(agent_calls))
+            command = agent_calls[0]["command"]
+            self.assertNotIn("--output-format", command)
+            self.assertIn("report.json", prompts[0])
+            agent_environment = agent_calls[0]["env"]
+            self.assertIn("--mcp-default-locations", command)
+            self.assertEqual(
+                "false", command[command.index("--mcp-default-locations") + 1]
+            )
+            for key in (
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "AGENT_GITHUB_TOKEN",
+                "JUNIE_API_KEY",
+                "ACTIONS_RUNTIME_TOKEN",
+                "GITHUB_WORKSPACE",
+            ):
+                self.assertNotIn(key, agent_environment)
 
-            fenced_patch_file = root / "fenced-implementation.patch"
-            fenced_metadata_file = root / "fenced-metadata.json"
+    def test_missing_report_does_not_export_patch_or_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace, context_file, patch_file, metadata_file, environment = (
+                self._fixture(root)
+            )
+            fake_run, _, _ = self._agent_stub("missing")
             with (
                 patch.dict(os.environ, environment, clear=True),
                 patch.object(workflow.subprocess, "run", side_effect=fake_run),
                 patch.object(workflow, "_install_allowlist"),
+                self.assertRaisesRegex(
+                    WorkflowError,
+                    "Junie implementation report is missing or unreadable",
+                ),
             ):
-                fenced_metadata = run_implementation(
-                    context_file,
-                    fenced_patch_file,
-                    fenced_metadata_file,
-                    fenced_workspace,
-                )
+                run_implementation(context_file, patch_file, metadata_file, workspace)
 
-            self.assertEqual(metadata["summary"], fenced_metadata["summary"])
-            self.assertTrue(fenced_patch_file.is_file())
-            self.assertTrue(fenced_metadata_file.is_file())
-            agent_calls = [call for call in calls if call["command"][1] != "--version"]
-            self.assertEqual(2, len(agent_calls))
-            for agent_call in agent_calls:
-                command = agent_call["command"]
-                agent_environment = agent_call["env"]
-                self.assertIn("--mcp-default-locations", command)
-                self.assertEqual(
-                    "false", command[command.index("--mcp-default-locations") + 1]
-                )
-                for key in (
-                    "GH_TOKEN",
-                    "GITHUB_TOKEN",
-                    "AGENT_GITHUB_TOKEN",
-                    "JUNIE_API_KEY",
-                    "ACTIONS_RUNTIME_TOKEN",
-                    "GITHUB_WORKSPACE",
-                ):
-                    self.assertNotIn(key, agent_environment)
+            self.assertFalse(patch_file.exists())
+            self.assertFalse(metadata_file.exists())
+            self.assertEqual([], list(workspace.glob("junie-implementation-report-*")))
+
+    def test_report_in_git_index_is_rejected_before_patch_export(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace, context_file, patch_file, metadata_file, environment = (
+                self._fixture(root)
+            )
+            fake_run, _, _ = self._agent_stub("valid", stage_report=True)
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch.object(workflow.subprocess, "run", side_effect=fake_run),
+                patch.object(workflow, "_install_allowlist"),
+                self.assertRaisesRegex(
+                    WorkflowError, "Junie must not add its report file to the Git index"
+                ),
+            ):
+                run_implementation(context_file, patch_file, metadata_file, workspace)
+
+            self.assertFalse(patch_file.exists())
+            self.assertFalse(metadata_file.exists())
+            self.assertEqual([], list(workspace.glob("junie-implementation-report-*")))
 
 
 class WorkflowRoutingTests(unittest.TestCase):
