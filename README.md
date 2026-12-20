@@ -145,9 +145,28 @@ Issue-процесс `triage → to-spec → to-tickets → implement-spec` со
 
 `/junie /to-spec` и `/junie /to-tickets` публикуют только черновик-комментарий. План не считается согласованным автоматически: после проверки владельцем отправьте отдельный комментарий `/junie approve spec` или `/junie approve tickets`; только тогда workflow создаст Issue(ы) с меткой `ready-for-agent`.
 
-Для проекта используется закреплённый Junie CLI в headless-режиме, а не действие, создающее PR. Для Issue/PR-агентов проектные и пользовательские MCP отключаются только в конкретном CLI-вызове; текущая конфигурация `.junie/mcp/mcp.json` не содержит credential-заголовков. OpenCode-конфигурация и `opencode.json` не используются. Права и границы задаются GitHub jobs/environments, проверяемым Python gate и ограниченным форматом результата.
+Для проекта используется закреплённый Junie CLI в headless-режиме, а не действие, создающее PR. Для Issue/PR-агентов и аудита проектные и пользовательские MCP отключаются только в конкретном CLI-вызове; workflows не меняют `.junie/mcp/mcp.json`. OpenCode-конфигурация и `opencode.json` не используются. Права и границы задаются GitHub jobs/environments, проверяемым Python gate и ограниченным форматом результата.
 
 Источники: [Junie headless mode](https://junie.jetbrains.com/docs/junie-headless.html), [Junie Action Allowlist](https://junie.jetbrains.com/docs/action-allowlist-junie-cli.html), [workflow_run](https://docs.github.com/actions/using-workflows/events-that-trigger-workflows#workflow_run), [permissions](https://docs.github.com/actions/using-workflows/workflow-syntax-for-github-actions#permissions), [GitHub environments and secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions), [upload-artifact](https://github.com/actions/upload-artifact), [Playwright CLI](https://playwright.dev/docs/test-cli).
+
+#### Регулярный аудит Lighthouse
+
+[`junie-audit.yml`](.github/workflows/junie-audit.yml) запускает Lighthouse ежедневно в `03:17 UTC` и вручную из `main` с выбором режима `live` или `demo` в `Actions → Junie Lighthouse audit → Run workflow`. Расписание всегда использует `live`; аудит только открывает `/` и `/booking` и не бронирует встречи, не проверяет `/owner` и не меняет код.
+
+Перед запуском владелец настраивает:
+
+- repository variable `APP_URL` — публичный HTTPS origin приложения без пути, учётных данных, query и fragment, например `https://calendar.example.com`;
+- environment `junie-audit`, ограниченный веткой `main`, с environment secret `JUNIE_API_KEY`.
+
+Сбор Lighthouse работает без секретов и с `contents: read`. Junie-анализ запускается в отдельном job без checkout и прав GitHub (`permissions: {}`); только этот job получает `JUNIE_API_KEY`. Полные JSON/HTML-отчёты остаются в артефакте сбора и не передаются Junie. Отдельный publisher перепроверяет измерения и результат Junie, читает Issues со `state=all` и получает встроенный `GITHUB_TOKEN` как `GH_TOKEN` только на шаге публикации (`contents: read`, `issues: write`). `AGENT_GITHUB_TOKEN` не используется; Issue не разрешает реализацию, создание ветки или PR.
+
+Режим `demo` не обращается к приложению и использует фиксированный синтетический fixture. Создаваемый им Issue помечается `[УЧЕБНОЕ]` в заголовке и теле. Если анализ Junie завершился успешно и такого ключа ещё нет, первый запуск создаст один Issue; повтор найдёт его по служебному ключу `(mode, environment, page, audit_id)` даже после закрытия или смены заголовка и не создаст новый. Публикатор не обновляет и не комментирует существующие Issues; совпадение только заголовка не считается дублем.
+
+Артефакты GitHub Actions хранят Lighthouse JSON/HTML, `collection.json`, `analysis.json` и `outcome.json` (14 дней). Сводка различает `clean`, `known_findings`, `issues_created`, `collection_unavailable`, `analysis_failed`, `publication_error` и неопределённый результат создания Issue. Недоступность приложения или неполный набор измерений блокирует публикацию и не объявляется чистой проверкой. Версии Node, Python, Chrome for Testing, Lighthouse CI и Junie CLI закреплены в workflow и lockfile.
+
+Локальные unit-тесты классификации, анализа и REST-дедупликации: `mise exec -- python -m unittest scripts.tests.test_junie_audit_workflow`.
+
+Чтобы приостановить расписание, отключите workflow в GitHub Actions; это также остановит ручные запуски. После настройки environment и `APP_URL` владелец должен выполнить два ручных `demo`-прогона, проверить отсутствие дубля, затем отдельно согласованный `live`-прогон. Эти GitHub-прогоны ещё не выполнены: добавьте сюда только проверенные ссылки и результаты после подключения workflow к `main`; выводы для сдачи добавляет владелец.
 
 Release Please перенесён с базовой версией `0.1.0`, но не выпускает релизы без переменной репозитория `ENABLE_RELEASE_PLEASE=true`. Включение согласовывается отдельно после проверки отсчёта версий без старых тегов и разрешения GitHub Actions создавать pull requests.
 

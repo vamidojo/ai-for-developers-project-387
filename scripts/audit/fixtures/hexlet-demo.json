@@ -1,0 +1,71 @@
+{
+  "fixture_version": 1,
+  "reports": [
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 0, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    },
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 0, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    },
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 1, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    },
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/booking",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/booking",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 1, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    },
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/booking",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/booking",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 1, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    },
+    {
+      "requestedUrl": "https://hexlet-demo.invalid/booking",
+      "finalDisplayedUrl": "https://hexlet-demo.invalid/booking",
+      "runtimeError": null,
+      "audits": {
+        "image-alt": { "score": 1, "scoreDisplayMode": "binary" },
+        "button-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "link-name": { "score": 1, "scoreDisplayMode": "binary" },
+        "http-status-code": { "score": 1, "scoreDisplayMode": "binary" }
+      }
+    }
+  ]
+}

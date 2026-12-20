@@ -1,0 +1,8 @@
+{
+  "name": "junie-lighthouse-audit",
+  "private": true,
+  "version": "1.0.0",
+  "devDependencies": {
+    "@lhci/cli": "0.18.0"
+  }
+}
