@@ -149,24 +149,37 @@ Issue-процесс `triage → to-spec → to-tickets → implement-spec` со
 
 Источники: [Junie headless mode](https://junie.jetbrains.com/docs/junie-headless.html), [Junie Action Allowlist](https://junie.jetbrains.com/docs/action-allowlist-junie-cli.html), [workflow_run](https://docs.github.com/actions/using-workflows/events-that-trigger-workflows#workflow_run), [permissions](https://docs.github.com/actions/using-workflows/workflow-syntax-for-github-actions#permissions), [GitHub environments and secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions), [upload-artifact](https://github.com/actions/upload-artifact), [Playwright CLI](https://playwright.dev/docs/test-cli).
 
-#### Регулярный аудит Lighthouse
+## Регулярный аудит приложения
 
-[`junie-audit.yml`](.github/workflows/junie-audit.yml) запускает Lighthouse ежедневно в `03:17 UTC` и вручную из `main` с выбором режима `live` или `demo` в `Actions → Junie Lighthouse audit → Run workflow`. Расписание всегда использует `live`; аудит только открывает `/` и `/booking` и не бронирует встречи, не проверяет `/owner` и не меняет код.
+[`junie-audit.yml`](.github/workflows/junie-audit.yml) проверяет доступность интерфейса «Календаря звонков» для пользователей (например, наличие альтернативного текста у изображений и доступных имён у кнопок и ссылок) и заводит отдельный Issue для каждой новой подтверждённой находки. Аудит использует Lighthouse CI `0.18.0`, Chrome for Testing `159.0.8154.112` и Junie CLI `26.12.2` (сборка `4327.8`) в неинтерактивном режиме с моделью `gpt-6.1-terra`. Версии инструментов закреплены в workflow и [lockfile](scripts/audit/package-lock.json).
 
-Перед запуском владелец настраивает:
+Аудит запланирован ежедневно на `03:17 UTC` (`17 3 * * *`). Для ручного запуска откройте [Actions → Junie Lighthouse audit](https://github.com/vamidojo/ai-for-developers-project-387/actions/workflows/junie-audit.yml), нажмите **Run workflow**, выберите `main` и режим:
 
-- repository variable `APP_URL` — публичный HTTPS origin приложения без пути, учётных данных, query и fragment, например `https://calendar.example.com`;
-- environment `junie-audit`, ограниченный веткой `main`, с environment secret `JUNIE_API_KEY`.
+- `live` — реальная проверка `/` и `/booking`, по три измерения на страницу. Аудит не бронирует встречи и не открывает `/owner`. Расписание всегда использует `live`.
+- `demo` — проверка анализа и публикации на [фиксированных синтетических данных](scripts/audit/fixtures/hexlet-demo.json), без обращения к приложению и без `APP_URL`. Issue помечается `[УЧЕБНОЕ]` в заголовке и теле; это не дефект приложения.
 
-Сбор Lighthouse работает без секретов и с `contents: read`. Junie-анализ запускается в отдельном job без checkout и прав GitHub (`permissions: {}`); только этот job получает `JUNIE_API_KEY`. Полные JSON/HTML-отчёты остаются в артефакте сбора и не передаются Junie. Отдельный publisher перепроверяет измерения и результат Junie, читает Issues со `state=all` и получает встроенный `GITHUB_TOKEN` как `GH_TOKEN` только на шаге публикации (`contents: read`, `issues: write`). `AGENT_GITHUB_TOKEN` не используется; Issue не разрешает реализацию, создание ветки или PR.
+Для `live` задайте `APP_URL` в **Settings → Secrets and variables → Actions → Variables**: это публичный HTTPS origin приложения, например `https://calendar.example.com`, без пути, учётных данных, параметров запроса и фрагмента. Для обоих режимов настройте environment `junie-audit` в **Settings → Environments**, ограничьте его веткой `main` и добавьте в него секрет `JUNIE_API_KEY`.
 
-Режим `demo` не обращается к приложению и использует фиксированный синтетический fixture. Создаваемый им Issue помечается `[УЧЕБНОЕ]` в заголовке и теле. Если анализ Junie завершился успешно и такого ключа ещё нет, первый запуск создаст один Issue; повтор найдёт его по служебному ключу `(mode, environment, page, audit_id)` даже после закрытия или смены заголовка и не создаст новый. Публикатор не обновляет и не комментирует существующие Issues; совпадение только заголовка не считается дублем.
+Сбор Lighthouse работает без секретов, с `contents: read`. Junie получает только проверенную JSON-выжимку, работает в отдельном job без checkout приложения, GitHub-токенов и прав GitHub (`permissions: {}`). Он не меняет код, не создаёт ветки, PR или Issues. Измерения и вывод Junie перепроверяет отдельный публикатор (`contents: read`, `issues: write`); встроенный `GITHUB_TOKEN` передаётся как `GH_TOKEN` только шагу публикации. `AGENT_GITHUB_TOKEN` не используется. Созданный Issue не разрешает реализацию.
 
-Артефакты GitHub Actions хранят Lighthouse JSON/HTML, `collection.json`, `analysis.json` и `outcome.json` (14 дней). Сводка различает `clean`, `known_findings`, `issues_created`, `collection_unavailable`, `analysis_failed`, `publication_error` и неопределённый результат создания Issue. Недоступность приложения или неполный набор измерений блокирует публикацию и не объявляется чистой проверкой. Версии Node, Python, Chrome for Testing, Lighthouse CI и Junie CLI закреплены в workflow и lockfile.
+Перед созданием Issue публикатор постранично проверяет открытые и закрытые задачи по маркеру в теле. Маркер зависит от режима, окружения (`APP_URL` в `live`, `hexlet-demo` в `demo`), пути страницы и идентификатора проверки Lighthouse, а не от заголовка. Известный Issue попадает в сводку без комментариев, обновления или переоткрытия. Запуски не публикуют задачи параллельно.
 
-Локальные unit-тесты классификации, анализа и REST-дедупликации: `mise exec -- python -m unittest scripts.tests.test_junie_audit_workflow`.
+В **Summary** каждого прогона находится итог, а в **Artifacts** на 14 дней сохраняются `junie-audit-collection-*` (Lighthouse JSON/HTML при наличии и `collection.json`), `junie-audit-analysis-*` (`analysis.json`, если анализ запускался) и `junie-audit-outcome-*` (`outcome.json`). Сводка различает проверку без находок, известные находки, создание Issues, отсутствие данных и ошибки анализа или публикации. Недоступность приложения или неполный набор измерений не считается чистой проверкой и блокирует создание Issues.
 
-Чтобы приостановить расписание, отключите workflow в GitHub Actions; это также остановит ручные запуски. После настройки environment и `APP_URL` владелец должен выполнить два ручных `demo`-прогона, проверить отсутствие дубля, затем отдельно согласованный `live`-прогон. Эти GitHub-прогоны ещё не выполнены: добавьте сюда только проверенные ссылки и результаты после подключения workflow к `main`; выводы для сдачи добавляет владелец.
+Локальные тесты классификации, анализа и дедупликации: `mise exec -- python -m unittest scripts.tests.test_junie_audit_workflow`. Чтобы приостановить расписание, отключите workflow в GitHub Actions; это остановит и ручные запуски.
+
+### Фактические результаты GitHub Actions
+
+В доступной истории на 20 декабря 2026 года (21:25 UTC) были два ручных запуска `live` из `main`. Запусков по расписанию и запусков `demo` в истории на момент проверки не было.
+
+| Прогон | Что подтвердилось |
+| --- | --- |
+| [Первый `live`, № 1](https://github.com/vamidojo/ai-for-developers-project-387/actions/runs/50680848264) | Установка Chrome завершилась ошибкой до запуска Lighthouse. В [`outcome.json`](https://github.com/vamidojo/ai-for-developers-project-387/actions/runs/50680848264/artifacts/17388056823) — `collection_unavailable`, Issues не созданы. Это отсутствие данных, а не отсутствие проблем. |
+| [Повторный `live`, № 2](https://github.com/vamidojo/ai-for-developers-project-387/actions/runs/50681518577) | После исправления проверки версии Chrome получены [шесть измерений: по три на `/` и `/booking`](https://github.com/vamidojo/ai-for-developers-project-387/actions/runs/50681518577/artifacts/17388162849). В [`outcome.json`](https://github.com/vamidojo/ai-for-developers-project-387/actions/runs/50681518577/artifacts/17388327544) — `clean`: подтверждённых находок в заданном наборе проверок нет, Issues не созданы. |
+
+**Созданный Issue и проверка дубликатов:** ссылки на учебные прогоны и созданный Issue пока нет. Шаг создания Issues был пропущен в обоих `live`-прогонах, поэтому отсутствие новых задач в повторном `live` не подтверждает дедупликацию. Для проверки нужны два ручных `demo`-запуска: в `outcome.json` первого ожидается `issues_created`, а в `outcome.json` второго — `known_findings` со ссылкой на тот же Issue и без новой задачи.
+
+## Выпуск релизов
 
 Release Please перенесён с базовой версией `0.1.0`, но не выпускает релизы без переменной репозитория `ENABLE_RELEASE_PLEASE=true`. Включение согласовывается отдельно после проверки отсчёта версий без старых тегов и разрешения GitHub Actions создавать pull requests.
 
