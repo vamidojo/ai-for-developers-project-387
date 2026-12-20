@@ -78,14 +78,16 @@ jobs:
           name: junie-pr-fix-context
           path: ${{ runner.temp }}/junie-pr-fix-context/
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
-  admit:
+  analyze:
     needs: validate
     if: needs.validate.outputs.eligible == 'true'
-    name: Admit PR fix #${{ needs.validate.outputs.pull_number }} comment ${{ needs.validate.outputs.comment_id }}
+    name: Run PR fix #${{ needs.validate.outputs.pull_number }} comment ${{ needs.validate.outputs.comment_id }}
+    environment: junie-pr-fix-agent
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     concurrency:
       group: junie-pr-fix-budget-${{ needs.validate.outputs.pull_number }}
       cancel-in-progress: false
@@ -97,6 +99,7 @@ jobs:
     outputs:
       eligible: ${{ steps.budget.outputs.eligible }}
       status: ${{ steps.budget.outputs.status }}
+      run_attempt: ${{ steps.budget.outputs.run_attempt }}
     steps:
       - name: Checkout trusted workflow code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,21 +138,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  analyze:
-    needs: [validate, admit]
-    if: needs.admit.outputs.eligible == 'true'
-    environment: junie-pr-fix-agent
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: {}
-    steps:
-      - name: Download trusted fix context
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
-        with:
-          name: junie-pr-fix-context
-          path: ${{ runner.temp }}/junie-pr-fix-context
-
       - name: Install pinned Junie CLI
+        if: steps.budget.outputs.eligible == 'true'
         run: |
           curl --fail --silent --show-error --location \
             https://junie.jetbrains.com/install.sh \
@@ -158,6 +148,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate a constrained patch
+        if: steps.budget.outputs.eligible == 'true'
         env:
           JUNIE_API_KEY: ${{ secrets.JUNIE_API_KEY }}
         run: |
@@ -168,10 +159,10 @@ jobs:
             --workspace-dir "$RUNNER_TEMP/junie-pr-fix-workspace"
 
       - name: Upload validated fix response
-        if: success()
+        if: steps.budget.outputs.eligible == 'true' && success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: junie-pr-fix-result
+          name: junie-pr-fix-result-${{ github.run_attempt }}
           path: ${{ runner.temp }}/junie-pr-fix-result.json
           if-no-files-found: error
           retention-days: 1
@@ -180,14 +171,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: junie-pr-fix-status
+          name: junie-pr-fix-status-${{ github.run_attempt }}
           path: ${{ runner.temp }}/junie-pr-fix-status.json
           if-no-files-found: warn
           retention-days: 1
 
   apply:
-    needs: [validate, admit, analyze]
-    if: needs.admit.outputs.eligible == 'true' && needs.analyze.result == 'success'
+    needs: [validate, analyze]
+    if: needs.analyze.outputs.eligible == 'true' && needs.analyze.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -213,10 +204,17 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Download validated fix context and patch
+      - name: Download trusted fix context
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
         with:
-          path: ${{ runner.temp }}/junie-pr-fix-artifacts
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context
+
+      - name: Download validated fix patch
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-result-${{ needs.analyze.outputs.run_attempt }}
+          path: ${{ runner.temp }}/junie-pr-fix-result
 
       - name: Validate head and apply only permitted changes
         id: apply
@@ -224,13 +222,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 "$GITHUB_WORKSPACE/trusted/scripts/junie_pr_workflow.py" apply-fix \
-            --context-file "$RUNNER_TEMP/junie-pr-fix-artifacts/junie-pr-fix-context/fix-context.json" \
-            --result-file "$RUNNER_TEMP/junie-pr-fix-artifacts/junie-pr-fix-result/junie-pr-fix-result.json" \
+            --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json" \
+            --result-file "$RUNNER_TEMP/junie-pr-fix-result/junie-pr-fix-result.json" \
             --checkout-dir "$GITHUB_WORKSPACE/target" >> "$GITHUB_OUTPUT"
 
   push:
-    needs: [validate, admit, analyze, apply]
-    if: needs.admit.outputs.eligible == 'true' && needs.apply.result == 'success'
+    needs: [validate, analyze, apply]
+    if: needs.analyze.outputs.eligible == 'true' && needs.apply.result == 'success'
     environment: junie-pr-fix-push
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -274,7 +272,7 @@ jobs:
             --checkout-dir "$GITHUB_WORKSPACE/target" >> "$GITHUB_OUTPUT"
 
   report:
-    needs: [validate, admit, analyze, apply, push]
+    needs: [validate, analyze, apply, push]
     if: always() && needs.validate.outputs.eligible == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -301,14 +299,14 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
         with:
-          name: junie-pr-fix-status
+          name: junie-pr-fix-status-${{ needs.analyze.outputs.run_attempt }}
           path: ${{ runner.temp }}/junie-pr-fix-status
 
       - name: Publish only operational failure status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          JUNIE_ADMIT_STATUS: ${{ needs.admit.outputs.status }}
-          JUNIE_ADMIT_RESULT: ${{ needs.admit.result }}
+          JUNIE_ADMIT_STATUS: ${{ needs.analyze.outputs.status }}
+          JUNIE_ADMIT_RESULT: ${{ needs.analyze.result }}
           JUNIE_ANALYSIS_RESULT: ${{ needs.analyze.result }}
           JUNIE_PUSH_RESULT: ${{ needs.push.result }}
         run: |

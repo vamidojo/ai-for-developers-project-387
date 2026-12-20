@@ -51,7 +51,7 @@ FIX_RUN_TITLE_RE = re.compile(
     r"^Junie PR fix \| (?P<signal>.+) \| source_run=(?P<run_id>\d+) "
     r"source_attempt=(?P<run_attempt>\d+)$"
 )
-FIX_ADMIT_JOB_RE = re.compile(r"^Admit PR fix #(\d+) comment (\d+)$")
+FIX_BUDGET_JOB_RE = re.compile(r"^Run PR fix #(\d+) comment (\d+)$")
 FIX_COMMAND_RE = re.compile(r"^/junie fix[ \t]+([\s\S]+)$", re.IGNORECASE)
 
 
@@ -879,9 +879,27 @@ def _validate_fix_result(raw_result: Any, context: dict[str, Any]) -> dict[str, 
     return {"changes": checked}
 
 
-def _write_status_file(path: Path, status: str) -> None:
+def _write_status_file(
+    path: Path, status: str, context: dict[str, Any] | None = None
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"status": status}), encoding="utf-8")
+    status_data: dict[str, Any] = {"status": status}
+    run_id = _integer(os.environ.get("GITHUB_RUN_ID"))
+    run_attempt = _integer(os.environ.get("GITHUB_RUN_ATTEMPT"))
+    if run_id is not None and run_attempt is not None:
+        status_data.update({"run_id": run_id, "run_attempt": run_attempt})
+    if context is not None:
+        status_data.update(
+            {
+                "pull_number": context.get("pull_number"),
+                "comment_id": context.get("comment_id"),
+                "head_sha": context.get("head_sha"),
+            }
+        )
+    path.write_text(
+        json.dumps(status_data, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
 
 
 def run_fix_agent(
@@ -901,6 +919,7 @@ def run_fix_agent(
         raise WorkflowError("Could not read the prepared PR fix context") from error
     if not isinstance(context, dict) or not isinstance(context.get("files"), list):
         raise WorkflowError("Prepared PR fix context is invalid")
+    _write_status_file(status_path, "infra", context)
     api_key = os.environ.get("JUNIE_API_KEY", "")
     if not api_key:
         raise WorkflowError("The JUNIE_API_KEY secret is not configured")
@@ -969,7 +988,7 @@ def run_fix_agent(
     ):
         raise WorkflowError("Installed Junie CLI does not match the pinned version")
     verify_fix_context_current(context, api or GitHubAPI(""), trusted_authors)
-    _write_status_file(status_path, "agent_running")
+    _write_status_file(status_path, "agent_running", context)
     try:
         process = subprocess.run(
             [
@@ -997,10 +1016,10 @@ def run_fix_agent(
             cwd=workspace,
         )
     except subprocess.TimeoutExpired as error:
-        _write_status_file(status_path, "timeout")
+        _write_status_file(status_path, "timeout", context)
         raise WorkflowError("Junie exceeded the PR-fix time limit") from error
     if process.returncode != 0:
-        _write_status_file(status_path, "agent_failed")
+        _write_status_file(status_path, "agent_failed", context)
         raise WorkflowError(f"Junie CLI failed with exit code {process.returncode}")
     try:
         envelope = json.loads(process.stdout)
@@ -1008,14 +1027,14 @@ def run_fix_agent(
         raw_result = json.loads(result_text) if isinstance(result_text, str) else None
         validated = _validate_fix_result(raw_result, context)
     except (json.JSONDecodeError, WorkflowError) as error:
-        _write_status_file(status_path, "agent_failed")
+        _write_status_file(status_path, "agent_failed", context)
         raise WorkflowError("Junie returned an invalid constrained patch") from error
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(
         json.dumps(validated, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
-    _write_status_file(status_path, "success")
+    _write_status_file(status_path, "success", context)
 
 
 def _git_environment() -> dict[str, str]:
@@ -1275,7 +1294,9 @@ def report_fix_status(
             "",
             descriptions[status],
             f"Проверенный SHA запроса: `{source_sha}`.",
-            f"[Логи доверенного workflow](https://github.com/{REPOSITORY}/actions/runs/{workflow_run_id}).",
+            f"[Логи доверенного workflow, попытка {workflow_run_attempt}]("
+            f"https://github.com/{REPOSITORY}/actions/runs/{workflow_run_id}/attempts/"
+            f"{workflow_run_attempt}).",
             "",
             marker,
         ]
@@ -2019,7 +2040,7 @@ def _reservation_started(
     )
     for job in jobs:
         job_name = str(job.get("name") or "")
-        job_match = FIX_ADMIT_JOB_RE.fullmatch(job_name)
+        job_match = FIX_BUDGET_JOB_RE.fullmatch(job_name)
         if (
             job_match is None
             or int(job_match.group(1)) != pull_number
@@ -2306,6 +2327,7 @@ def _reserve_fix_command(arguments: argparse.Namespace) -> None:
             "eligible": decision["eligible"],
             "status": decision["status"],
             "reservation_count": decision.get("reservation_count", ""),
+            "run_attempt": run_attempt,
         }
     )
 

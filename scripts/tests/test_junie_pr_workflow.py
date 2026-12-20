@@ -39,6 +39,7 @@ from scripts.junie_pr_workflow import (
     prepare_review,
     publish_result,
     push_fix_commit,
+    report_fix_status,
     reserve_fix_request,
     run_agent,
     run_fix_agent,
@@ -839,13 +840,43 @@ class WorkflowDefinitionTests(unittest.TestCase):
         self.assertIn("workflow_run:", fix_workflow)
         self.assertIn("Record PR fix reservation", fix_workflow)
         self.assertIn("cancel-in-progress: false", fix_workflow)
+        self.assertNotIn("\n  admit:", fix_workflow)
+        fix_job = fix_workflow.split("\n  analyze:\n", 1)[1].split("\n  apply:\n", 1)[0]
+        self.assertIn("concurrency:", fix_job)
+        self.assertIn("reserve-fix", fix_job)
+        self.assertIn("run-fix", fix_job)
+        self.assertIn("github.run_attempt", fix_job)
+        self.assertIn("run_attempt: ${{ steps.budget.outputs.run_attempt }}", fix_job)
+        self.assertIn(
+            "name: junie-pr-fix-result-${{ needs.analyze.outputs.run_attempt }}",
+            fix_workflow,
+        )
+        self.assertIn(
+            "name: junie-pr-fix-status-${{ needs.analyze.outputs.run_attempt }}",
+            fix_workflow,
+        )
         self.assertNotIn("contents: write", fix_workflow)
         self.assertNotIn("actions: write", fix_workflow)
         self.assertEqual(1, fix_workflow.count("secrets.AGENT_GITHUB_TOKEN"))
-        agent_job = fix_workflow.split("\n  analyze:\n", 1)[1].split("\n  apply:\n", 1)[0]
-        self.assertIn("permissions: {}", agent_job)
-        self.assertNotIn("GITHUB_TOKEN", agent_job)
-        self.assertNotIn("actions/checkout", agent_job)
+        model_step = fix_job.split("- name: Generate a constrained patch\n", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        self.assertNotIn("GH_TOKEN:", model_step)
+        self.assertNotIn("GITHUB_TOKEN", model_step)
+        self.assertNotIn("AGENT_GITHUB_TOKEN", model_step)
+        self.assertIn("junie-pr-fix-status-${{ github.run_attempt }}", fix_job)
+        self.assertIn("if: steps.budget.outputs.eligible == 'true'", model_step)
+
+    def test_fix_status_links_to_the_exact_run_attempt_and_records_sha(self) -> None:
+        api, context = prepared_fix_context()
+
+        published = report_fix_status(context, api, "timeout", 912, 2)
+
+        self.assertTrue(published)
+        body = api.posted[0]["body"]
+        self.assertIn(context["head_sha"], body)
+        self.assertIn(f"/actions/runs/912/attempts/2", body)
+        self.assertIn("run=912;attempt=2;", body)
 
     def test_browser_workflow_checks_exact_head_and_always_uploads_evidence(self) -> None:
         workflow = (ROOT / ".github/workflows/pr-browser-check.yml").read_text(
@@ -1063,7 +1094,7 @@ class PRFixBudgetTests(unittest.TestCase):
         for run_attempt in range(1, attempt + 1):
             self.api.job_reservations[(run_id, run_attempt)] = [
                 {
-                    "name": f"Admit PR fix #{PULL_NUMBER} comment {comment_id}",
+                    "name": f"Run PR fix #{PULL_NUMBER} comment {comment_id}",
                     "steps": [
                         {
                             "name": "Record PR fix reservation",
@@ -1079,7 +1110,7 @@ class PRFixBudgetTests(unittest.TestCase):
         self.api.job_reservations[(602, 1)][0]["steps"][0]["conclusion"] = "cancelled"
         self.api.job_reservations[(603, 1)] = [
             {
-                "name": f"Admit PR fix #{PULL_NUMBER} comment {FIX_COMMENT_ID}",
+                "name": f"Run PR fix #{PULL_NUMBER} comment {FIX_COMMENT_ID}",
                 "steps": [{"name": "Record PR fix reservation", "started_at": None}],
             },
         ]
@@ -1127,6 +1158,20 @@ class PRFixBudgetTests(unittest.TestCase):
         self.assertFalse(decision["eligible"])
         self.assertEqual("limit_exhausted", decision["status"])
 
+    def test_cancelled_and_rerun_attempts_share_the_pr_budget(self) -> None:
+        self.add_reservation(700, FIX_SOURCE_RUN_ID, attempt=3)
+        for attempt, conclusion in enumerate(("cancelled", "timed_out", "failure"), start=1):
+            self.api.job_reservations[(700, attempt)][0]["conclusion"] = conclusion
+            self.api.job_reservations[(700, attempt)][0]["steps"][0]["conclusion"] = conclusion
+
+        count, duplicate = count_fix_reservations(self.context, self.api, 700, 4)
+        decision = reserve_fix_request(self.context, self.api, {"vamidojo"}, 700, 4)
+
+        self.assertEqual(3, count)
+        self.assertFalse(duplicate)
+        self.assertFalse(decision["eligible"])
+        self.assertEqual("limit_exhausted", decision["status"])
+
     def test_unavailable_history_and_expired_retention_fail_closed(self) -> None:
         self.api.fail_get.add(
             f"/repos/{REPOSITORY}/actions/workflows/{self.api.fix_workflow['id']}/runs?per_page=100&page=1"
@@ -1148,6 +1193,7 @@ class PRFixBudgetTests(unittest.TestCase):
         self.assertEqual(
             "agent_failed", _fix_failure_status("admitted", "failure", "skipped", "agent_failed")
         )
+        self.assertEqual("infra", _fix_failure_status("admitted", "failure", "skipped", "infra"))
         self.assertEqual(
             "limit_exhausted", _fix_failure_status("limit_exhausted", "skipped", "skipped", "infra")
         )
@@ -1353,6 +1399,8 @@ class IsolatedFixAgentTests(unittest.TestCase):
                 "JUNIE_CLI_VERSION": JUNIE_VERSION,
                 "JUNIE_CLI_BUILD": JUNIE_BUILD,
                 "JUNIE_MODEL": DEFAULT_MODEL,
+                "GITHUB_RUN_ID": "912",
+                "GITHUB_RUN_ATTEMPT": "2",
             },
             clear=True,
         ), patch(
@@ -1371,6 +1419,10 @@ class IsolatedFixAgentTests(unittest.TestCase):
             )
 
         self.assertEqual("success", json.loads(self.status_path.read_text())["status"])
+        status_data = json.loads(self.status_path.read_text())
+        self.assertEqual(912, status_data["run_id"])
+        self.assertEqual(2, status_data["run_attempt"])
+        self.assertEqual(self.context["head_sha"], status_data["head_sha"])
         self.assertEqual("README.md", json.loads(self.result_path.read_text())["changes"][0]["path"])
         agent_call = calls[1]
         self.assertNotIn("GH_TOKEN", agent_call["env"])
