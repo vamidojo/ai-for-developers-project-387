@@ -653,10 +653,21 @@ def run_agent(context_path: Path, result_path: Path) -> None:
         raise WorkflowError("Junie did not return valid JSON output") from error
     if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), str):
         raise WorkflowError("Junie JSON output is missing its result text")
+    result_text = envelope["result"].strip()
     try:
-        raw_response = json.loads(envelope["result"])
+        raw_response = json.loads(result_text)
     except json.JSONDecodeError as error:
-        raise WorkflowError("Junie result is not valid JSON") from error
+        fenced_result = re.fullmatch(
+            r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```",
+            result_text,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if fenced_result is None:
+            raise WorkflowError("Junie result is not valid JSON") from error
+        try:
+            raw_response = json.loads(fenced_result.group(1))
+        except json.JSONDecodeError as fenced_error:
+            raise WorkflowError("Junie result is not valid JSON") from fenced_error
     validated = validate_agent_result(context, raw_response)
     if context.get("mode") == "auto-triage":
         validated = {"questions": validated["questions"]}

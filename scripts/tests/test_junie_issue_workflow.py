@@ -353,6 +353,31 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(1, len(api.posted))
         self.assertIn("Which calendar view?", api.posted[0][1])
 
+    def test_markdown_fenced_json_result_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            context_path = Path(temporary_directory) / "context.json"
+            result_path = Path(temporary_directory) / "result.json"
+            context_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "interactive",
+                        "intent": "triage",
+                        "repository": REPOSITORY,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            expected = {"action": "comment", "body": "Ready for to-spec."}
+            output = json.dumps(
+                {"result": "```json\n" + json.dumps(expected) + "\n```"}
+            )
+
+            self._run_agent(output, result_path, context_path)
+
+            self.assertEqual(
+                expected, json.loads(result_path.read_text(encoding="utf-8"))
+            )
+
     def test_malformed_envelopes_and_invalid_responses_fail_closed(self) -> None:
         invalid_outputs = (
             "not json",
@@ -361,6 +386,29 @@ class AgentRunnerTests(unittest.TestCase):
             json.dumps({"result": json.dumps({"questions": []})}),
             json.dumps(
                 {"result": json.dumps({"questions": ["Question?"], "action": "comment"})}
+            ),
+            json.dumps(
+                {
+                    "result": "Summary:\n```json\n"
+                    + json.dumps({"action": "comment", "body": "Question?"})
+                    + "\n```"
+                }
+            ),
+            json.dumps(
+                {
+                    "result": "```json\n"
+                    + json.dumps({"action": "comment", "body": "First"})
+                    + "\n```\n```json\n"
+                    + json.dumps({"action": "comment", "body": "Second"})
+                    + "\n```"
+                }
+            ),
+            json.dumps(
+                {
+                    "result": "```json\n"
+                    + json.dumps({"action": "unexpected", "body": "Question?"})
+                    + "\n```"
+                }
             ),
         )
         with tempfile.TemporaryDirectory() as temporary_directory:
