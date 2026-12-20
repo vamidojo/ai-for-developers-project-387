@@ -239,6 +239,9 @@ class FakeFixGitHubAPI:
             "status": "completed",
             "conclusion": "success",
             "head_branch": "main",
+            "head_sha": HEAD_SHA,
+            "actor": {"id": 201, "login": "vamidojo"},
+            "triggering_actor": {"id": 201, "login": "vamidojo"},
             "repository": {"id": REPOSITORY_ID},
             "head_repository": {"id": REPOSITORY_ID},
             "created_at": source_created_at,
@@ -268,6 +271,7 @@ class FakeFixGitHubAPI:
             "body": (f"## Исходное Issue\nhttps://github.com/{REPOSITORY}/issues/18\n"),
             "changed_files": 1,
             "base": {"ref": "main", "repo": {"id": REPOSITORY_ID}},
+            "merge_commit_sha": "c" * 40,
             "head": {
                 "sha": HEAD_SHA,
                 "ref": "feature/confirmation",
@@ -862,6 +866,14 @@ class WorkflowDefinitionTests(unittest.TestCase):
 
         self.assertIn("pull_request_review_comment:", issue_workflow)
         self.assertIn("issue_comment:", issue_workflow)
+        signal_job = issue_workflow.split("\n  pr-fix-signal:\n", 1)[1]
+        self.assertIn(
+            "github.event_name == 'pull_request_review_comment'", signal_job
+        )
+        self.assertIn(
+            "github.event_name == 'issue_comment' && github.event.issue.pull_request",
+            signal_job,
+        )
         self.assertIn("workflow_run:", fix_workflow)
         self.assertIn("Record PR fix reservation", fix_workflow)
         self.assertIn("cancel-in-progress: false", fix_workflow)
@@ -882,6 +894,10 @@ class WorkflowDefinitionTests(unittest.TestCase):
         )
         self.assertNotIn("contents: write", fix_workflow)
         self.assertNotIn("actions: write", fix_workflow)
+        self.assertEqual(
+            2,
+            fix_workflow.count("ref: ${{ needs.validate.outputs.head_sha }}"),
+        )
         self.assertEqual(1, fix_workflow.count("secrets.AGENT_GITHUB_TOKEN"))
         model_step = fix_job.split("- name: Generate a constrained patch\n", 1)[
             1
@@ -1005,6 +1021,8 @@ class PRFixRequestTests(unittest.TestCase):
     ) -> None:
         api = FakeFixGitHubAPI()
         api.set_inline_comment()
+        api.run["head_branch"] = api.pull["head"]["ref"]
+        api.run["head_sha"] = api.pull["head"]["sha"]
         _, context = prepared_fix_context(api)
 
         self.assertEqual(
@@ -1017,6 +1035,32 @@ class PRFixRequestTests(unittest.TestCase):
             },
             context["inline"],
         )
+
+    def test_inline_signal_accepts_pr_merge_ref_and_merge_sha(self) -> None:
+        api = FakeFixGitHubAPI()
+        api.set_inline_comment()
+        api.run["head_branch"] = f"{PULL_NUMBER}/merge"
+        api.run["head_sha"] = api.pull["merge_commit_sha"]
+
+        _, context = prepared_fix_context(api)
+
+        self.assertEqual(HEAD_SHA, context["head_sha"])
+
+    def test_inline_signal_rejects_mismatched_ref_sha_and_actor(self) -> None:
+        for field, value in (
+            ("head_branch", "unrelated-branch"),
+            ("head_sha", "d" * 40),
+            ("triggering_actor", {"id": 404, "login": "stranger"}),
+        ):
+            with self.subTest(field=field):
+                api = FakeFixGitHubAPI()
+                api.set_inline_comment()
+                api.run["head_branch"] = api.pull["head"]["ref"]
+                api.run["head_sha"] = api.pull["head"]["sha"]
+                api.run[field] = value
+
+                with self.assertRaises(SkipReview):
+                    prepared_fix_context(api)
 
     def test_signal_comment_id_hash_author_and_timestamp_are_verified(self) -> None:
         api = FakeFixGitHubAPI()
@@ -1117,9 +1161,10 @@ class PRFixBudgetTests(unittest.TestCase):
         source_attempt: int = 1,
         attempt: int = 1,
         comment_id: int = FIX_COMMENT_ID,
+        event_name: str = "issue_comment",
     ) -> None:
         signal_title = (
-            f"Junie PR signal PR={PULL_NUMBER} COMMENT={comment_id} EVENT=issue_comment"
+            f"Junie PR signal PR={PULL_NUMBER} COMMENT={comment_id} EVENT={event_name}"
         )
         run_name = (
             f"Junie PR fix | {signal_title} | source_run={source_run_id} "
@@ -1203,6 +1248,25 @@ class PRFixBudgetTests(unittest.TestCase):
 
         self.assertFalse(decision["eligible"])
         self.assertEqual("limit_exhausted", decision["status"])
+
+    def test_common_and_inline_comments_share_the_same_budget(self) -> None:
+        inline_api = FakeFixGitHubAPI()
+        inline_api.set_inline_comment()
+        inline_api.run["head_branch"] = inline_api.pull["head"]["ref"]
+        inline_api.run["head_sha"] = inline_api.pull["head"]["sha"]
+        _, inline_context = prepared_fix_context(inline_api)
+
+        self.add_reservation(601, 1001, comment_id=501)
+        self.add_reservation(
+            602,
+            1002,
+            comment_id=502,
+            event_name="pull_request_review_comment",
+        )
+        count, duplicate = count_fix_reservations(inline_context, self.api, 700, 1)
+
+        self.assertEqual(2, count)
+        self.assertFalse(duplicate)
 
     def test_cancelled_and_rerun_attempts_share_the_pr_budget(self) -> None:
         self.add_reservation(700, FIX_SOURCE_RUN_ID, attempt=3)

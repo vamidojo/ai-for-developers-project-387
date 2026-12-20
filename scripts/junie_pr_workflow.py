@@ -217,6 +217,18 @@ def _same_repository(value: Any, repository_id: int) -> bool:
     return isinstance(value, dict) and _integer(value.get("id")) == repository_id
 
 
+def _same_user(left: Any, right: Any) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    left_id = _integer(left.get("id"))
+    right_id = _integer(right.get("id"))
+    if left_id is not None and right_id is not None:
+        return left_id == right_id
+    left_login = str(left.get("login") or "").casefold()
+    right_login = str(right.get("login") or "").casefold()
+    return bool(left_login and left_login == right_login)
+
+
 def _verified_source(
     api: GitHubAPI,
     run_id: int,
@@ -1639,7 +1651,6 @@ def _verified_fix_signal_source(
         or str(run.get("conclusion") or "") != "success"
         or str(run.get("event") or "")
         not in {"issue_comment", "pull_request_review_comment"}
-        or str(run.get("head_branch") or "") != "main"
         or not _same_repository(run.get("repository"), repository_id)
         or not _same_repository(run.get("head_repository"), repository_id)
     ):
@@ -1662,6 +1673,41 @@ def _verified_fix_signal_source(
     title_match = SIGNAL_TITLE_RE.fullmatch(source_title)
     if title_match is None or title_match.group(3) != run.get("event"):
         raise SkipReview("signal_run_title_invalid")
+    pull_number = int(title_match.group(1))
+    if run.get("event") == "issue_comment":
+        if str(run.get("head_branch") or "") != "main":
+            raise SkipReview("signal_run_not_trusted")
+    else:
+        pull = api.get(f"/repos/{REPOSITORY}/pulls/{pull_number}")
+        head = pull.get("head") if isinstance(pull, dict) else None
+        base = pull.get("base") if isinstance(pull, dict) else None
+        head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
+        head_ref = str(head.get("ref") or "") if isinstance(head, dict) else ""
+        merge_sha = (
+            str(pull.get("merge_commit_sha") or "")
+            if isinstance(pull, dict)
+            else ""
+        )
+        run_head_sha = str(run.get("head_sha") or "")
+        expected_branches = {
+            head_ref,
+            f"{pull_number}/merge",
+            f"refs/pull/{pull_number}/merge",
+        }
+        expected_shas = {head_sha, merge_sha} - {""}
+        if (
+            not isinstance(pull, dict)
+            or str(pull.get("state") or "") != "open"
+            or not isinstance(head, dict)
+            or not isinstance(base, dict)
+            or str(base.get("ref") or "") != "main"
+            or not _same_repository(base.get("repo"), repository_id)
+            or not _same_repository(head.get("repo"), repository_id)
+            or not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha)
+            or str(run.get("head_branch") or "") not in expected_branches
+            or run_head_sha.casefold() not in {sha.casefold() for sha in expected_shas}
+        ):
+            raise SkipReview("signal_run_not_bound_to_pull_request")
     artifacts = _get_collection(
         api,
         f"/repos/{REPOSITORY}/actions/runs/{run_id}/artifacts",
@@ -1686,7 +1732,8 @@ def _verified_fix_signal_source(
         "workflow_id": workflow_id,
         "event_name": run.get("event"),
         "created_at": run.get("created_at"),
-        "pull_number": int(title_match.group(1)),
+        "actor": run.get("triggering_actor") or run.get("actor"),
+        "pull_number": pull_number,
         "comment_id": int(title_match.group(2)),
         "artifact_id": _integer(matching[0].get("id")),
         "source_run_title": source_title,
@@ -1877,6 +1924,8 @@ def prepare_fix_context(
         or not _author_is_trusted(comment.get("user"), trusted_authors)
     ):
         raise SkipReview("comment_changed_or_author_not_trusted")
+    if not _same_user(source.get("actor"), comment.get("user")):
+        raise SkipReview("signal_actor_does_not_match_comment_author")
     command = FIX_COMMAND_RE.fullmatch(body.strip())
     if command is None or not command.group(1).strip():
         raise SkipReview("explicit_fix_command_missing")
