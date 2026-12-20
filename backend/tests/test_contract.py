@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,22 @@ schema.app = create_app()
 @schema.parametrize()
 def test_backend_conforms_to_openapi_contract(case: schemathesis.Case[Any]) -> None:
     case.call_and_validate()
+
+
+@pytest.mark.parametrize(
+    ("note", "valid"),
+    [
+        ("", True),
+        ("\ufeff\u00a0" * 600, True),
+        ("\ufeff" + "😀" * 500 + "\u00a0", True),
+        ("  " + "x" * 501 + "  ", False),
+        ("x" + " " * 499 + "y", False),
+        ("x\ny", True),
+    ],
+)
+def test_booking_note_contract_counts_after_trimming(note: str, valid: bool) -> None:
+    note_schema = schema.raw_schema["components"]["schemas"]["BookingRequest"]["properties"]["note"]
+    assert (re.fullmatch(note_schema["pattern"], note) is not None) is valid
 
 
 def test_read_operations_document_cache_headers_and_internal_errors() -> None:

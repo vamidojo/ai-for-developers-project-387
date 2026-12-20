@@ -19,6 +19,7 @@ class BookingRecord:
     starts_at: datetime
     ends_at: datetime
     guest_name: str
+    note: str = ""
 
 
 class MeetingTypeIdTaken(Exception):

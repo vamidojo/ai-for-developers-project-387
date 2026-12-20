@@ -20,6 +20,7 @@ function BookingPage() {
     null,
   )
   const [guestName, setGuestName] = useState('')
+  const [note, setNote] = useState('')
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [bookingConfirmation, setBookingConfirmation] =
     useState<BookingConfirmation | null>(null)
@@ -63,8 +64,13 @@ function BookingPage() {
   const submitBooking = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const cleanGuestName = guestName.trim()
+    const cleanNote = note.trim()
     if (cleanGuestName.length < 1 || cleanGuestName.length > 120) {
       setBookingError('Введите имя гостя длиной от 1 до 120 символов.')
+      return
+    }
+    if (Array.from(cleanNote).length > 500) {
+      setBookingError('Заметка должна содержать не более 500 символов.')
       return
     }
     if (selectedMeetingTypeId === null || selectedSlot === null) {
@@ -85,6 +91,7 @@ function BookingPage() {
           meetingTypeId: selectedMeetingTypeId,
           startsAt: selectedSlot.startsAt,
           guestName: cleanGuestName,
+          ...(cleanNote ? { note: cleanNote } : {}),
         },
       })
       setBookingConfirmation(confirmation)
@@ -122,7 +129,11 @@ function BookingPage() {
         setBookingError('Тип встречи больше недоступен. Выберите другой тип.')
         await queryClient.invalidateQueries({ queryKey: ['meetingTypes'] })
       } else if (apiError?.code === 'VALIDATION_FAILED') {
-        setBookingError('Проверьте имя гостя и попробуйте снова.')
+        setBookingError(
+          apiError.fieldErrors?.some((error) => error.field === 'note')
+            ? 'Проверьте заметку: не более 500 символов.'
+            : 'Проверьте имя гостя и попробуйте снова.',
+        )
       } else {
         setBookingError(
           'Не удалось подтвердить запись; результат неизвестен. Обновите календарь перед новой попыткой.',
@@ -279,6 +290,19 @@ function BookingPage() {
                   disabled={isBooking}
                   onChange={(event) => setGuestName(event.currentTarget.value)}
                 />
+                <label htmlFor="booking-note">Заметка</label>
+                <textarea
+                  id="booking-note"
+                  name="note"
+                  aria-describedby="booking-note-help"
+                  value={note}
+                  disabled={isBooking}
+                  onChange={(event) => setNote(event.currentTarget.value)}
+                />
+                <Text id="booking-note-help">
+                  Заметка публична, не указывайте конфиденциальные данные. Не
+                  более 500 символов после обрезки пробелов.
+                </Text>
                 <Button mt="md" type="submit" disabled={isBooking}>
                   {isBooking ? 'Отправляем…' : 'Подтвердить запись'}
                 </Button>

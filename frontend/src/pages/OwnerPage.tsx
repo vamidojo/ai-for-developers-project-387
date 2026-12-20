@@ -130,6 +130,7 @@ function OwnerPage() {
               <li key={meeting.id}>
                 <Text>{meeting.meetingTypeTitle}</Text>
                 <Text>{meeting.guestName}</Text>
+                {meeting.note && <Text>Заметка: {meeting.note}</Text>}
                 <time dateTime={meeting.startsAt}>
                   {formatBerlinDateTime(meeting.startsAt)}
                 </time>

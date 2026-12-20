@@ -31,6 +31,10 @@ export interface BookingRequest {
      * Имя гостя после очистки должно содержать от 1 до 120 символов.
      */
     guestName: string;
+    /**
+     * Необязательная публичная заметка, не более 500 символов после обрезки пробелов.
+     */
+    note?: string;
 }
 
 /**
@@ -56,6 +60,7 @@ export function BookingRequestFromJSONTyped(json: any, ignoreDiscriminator: bool
         'meetingTypeId': json['meetingTypeId'],
         'startsAt': json['startsAt'],
         'guestName': json['guestName'],
+        'note': json['note'] == null ? undefined : json['note'],
     };
 }
 
@@ -73,6 +78,7 @@ export function BookingRequestToJSONTyped(value?: BookingRequest | null, ignoreD
         'meetingTypeId': value['meetingTypeId'],
         'startsAt': value['startsAt'],
         'guestName': value['guestName'],
+        'note': value['note'],
     };
 }
 

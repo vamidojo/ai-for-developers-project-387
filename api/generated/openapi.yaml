@@ -351,6 +351,10 @@ components:
           maxLength: 120
           pattern: .*\S.*
           description: Имя гостя после очистки должно содержать от 1 до 120 символов.
+        note:
+          type: string
+          pattern: ^[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:[^\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff](?:[\s\S]{0,498}[^\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])?)?[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$
+          description: Необязательная публичная заметка, не более 500 символов после обрезки пробелов.
     FieldError:
       type: object
       required:
@@ -439,6 +443,11 @@ components:
           type: string
           format: date-time
           description: Конец встречи в UTC.
+        note:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Публичная заметка после обрезки пробелов; отсутствует, если она пуста.
 servers:
   - url: /api
     description: 'Префикс API: совпадает с прокси Vite и маршрутами бекенда'

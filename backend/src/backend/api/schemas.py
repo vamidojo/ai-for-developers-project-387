@@ -89,6 +89,7 @@ class BookingRequest(BaseModel):
     )
     starts_at: datetime = Field(alias="startsAt")
     guest_name: str = Field(alias="guestName", min_length=1, max_length=120)
+    note: str = Field(default="", max_length=500)
 
     @field_validator("starts_at", mode="before")
     @classmethod
@@ -108,6 +109,13 @@ class BookingRequest(BaseModel):
     @field_validator("guest_name", mode="before")
     @classmethod
     def strip_guest_name(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip(ECMASCRIPT_TRIM_CHARACTERS)
+        return value
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def strip_note(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip(ECMASCRIPT_TRIM_CHARACTERS)
         return value
@@ -144,6 +152,7 @@ class UpcomingMeeting(BaseModel):
     guest_name: str = Field(alias="guestName")
     starts_at: datetime = Field(alias="startsAt")
     ends_at: datetime = Field(alias="endsAt")
+    note: str | None = None
 
     @field_validator("starts_at", "ends_at")
     @classmethod
