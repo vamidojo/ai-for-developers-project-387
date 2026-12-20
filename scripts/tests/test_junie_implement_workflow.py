@@ -62,18 +62,30 @@ def implementation_context() -> dict[str, object]:
     }
 
 
+def create_test_commit(path: Path, message: str) -> None:
+    env = os.environ.copy()
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "Test User",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test User",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+    )
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", message],
+        cwd=path,
+        check=True,
+        env=env,
+    )
+
+
 def init_repository(path: Path) -> str:
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "--quiet"], cwd=path, check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.invalid"], cwd=path, check=True
-    )
     (path / "README.md").write_text("base\n", encoding="utf-8")
     subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
-    subprocess.run(
-        ["git", "commit", "--quiet", "-m", "test base"], cwd=path, check=True
-    )
+    create_test_commit(path, "test base")
     return subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=path,
@@ -260,12 +272,10 @@ class PatchValidationTests(unittest.TestCase):
             metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
             (target / "README.md").write_text("new base\n", encoding="utf-8")
             subprocess.run(["git", "add", "README.md"], cwd=target, check=True)
-            subprocess.run(
-                ["git", "commit", "--quiet", "-m", "advanced base"],
-                cwd=target,
-                check=True,
-            )
-            with self.assertRaises(WorkflowError):
+            create_test_commit(target, "advanced base")
+            with self.assertRaisesRegex(
+                WorkflowError, "Patch target does not match its captured base SHA"
+            ):
                 apply_implementation_patch(
                     context_file, patch_file, metadata_file, target
                 )
