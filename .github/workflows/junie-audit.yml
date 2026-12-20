@@ -90,7 +90,26 @@ jobs:
           unzip -q "$archive" -d "$browser_dir"
           chrome_path="$browser_dir/chrome-linux64/chrome"
           test -x "$chrome_path"
-          test "$("$chrome_path" --version)" = "Google Chrome for Testing $CHROME_VERSION"
+          if version_output=$("$chrome_path" --version 2>&1); then
+            :
+          else
+            chrome_status=$?
+            printf 'Chrome version command failed with exit status %s: %s\n' \
+              "$chrome_status" "$version_output" >&2
+            exit "$chrome_status"
+          fi
+          if [[ "$version_output" == *$'\n'* ]] || \
+            [[ ! "$version_output" =~ ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$ ]]; then
+            printf 'Could not parse a four-part Chrome version from: %s\n' \
+              "$version_output" >&2
+            exit 1
+          fi
+          actual_version="${BASH_REMATCH[1]}"
+          if [[ "$actual_version" != "$CHROME_VERSION" ]]; then
+            printf 'Chrome version mismatch: expected %s, got %s\n' \
+              "$CHROME_VERSION" "$actual_version" >&2
+            exit 1
+          fi
           printf 'CHROME_PATH=%s\n' "$chrome_path" >> "$GITHUB_ENV"
 
       - name: Collect Lighthouse reports
