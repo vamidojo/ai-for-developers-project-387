@@ -43,10 +43,9 @@ from scripts.junie_pr_workflow import (
     reserve_fix_request,
     run_agent,
     run_fix_agent,
-    verify_review_current,
     verify_fix_context_current,
+    verify_review_current,
 )
-
 
 HEAD_SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -80,8 +79,7 @@ class FakeGitHubAPI:
             "state": "open",
             "title": "Booking guard",
             "body": (
-                "## Согласование человеком\n"
-                f"https://github.com/{REPOSITORY}/issues/18"
+                f"## Согласование человеком\nhttps://github.com/{REPOSITORY}/issues/18"
             ),
             "user": {"id": 201, "login": "vamidojo", "type": "User"},
             "base": {"ref": "main", "repo": {"id": REPOSITORY_ID}},
@@ -139,7 +137,9 @@ class FakeGitHubAPI:
         if path.startswith(f"/repos/{REPOSITORY}/contents/"):
             return {
                 "encoding": "base64",
-                "content": base64.b64encode(b"from datetime import datetime\nnew = True\n").decode(),
+                "content": base64.b64encode(
+                    b"from datetime import datetime\nnew = True\n"
+                ).decode(),
             }
         if path == f"/repos/{REPOSITORY}/issues/18":
             return {
@@ -163,7 +163,10 @@ class FakeGitHubAPI:
             raise WorkflowError("API list unavailable")
         if path.startswith(f"/repos/{REPOSITORY}/pulls/{PULL_NUMBER}/files?"):
             return self.get(path)
-        if path == f"/repos/{REPOSITORY}/issues/{PULL_NUMBER}/comments?per_page=100&page=1":
+        if (
+            path
+            == f"/repos/{REPOSITORY}/issues/{PULL_NUMBER}/comments?per_page=100&page=1"
+        ):
             return self.comments
         return []
 
@@ -216,14 +219,17 @@ FIX_COMMENT_BODY = "/junie fix update the booking confirmation"
 class FakeFixGitHubAPI:
     def __init__(self) -> None:
         now = datetime.now(timezone.utc)
-        self.comment_created_at = (now - timedelta(minutes=1)).isoformat().replace(
-            "+00:00", "Z"
+        self.comment_created_at = (
+            (now - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
         )
-        source_created_at = (now - timedelta(seconds=30)).isoformat().replace(
-            "+00:00", "Z"
+        source_created_at = (
+            (now - timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
         )
         self.repository = {"id": REPOSITORY_ID, "full_name": REPOSITORY}
-        self.issue_workflow = {"id": FIX_WORKFLOW_ID, "path": ".github/workflows/junie.yml"}
+        self.issue_workflow = {
+            "id": FIX_WORKFLOW_ID,
+            "path": ".github/workflows/junie.yml",
+        }
         self.fix_workflow = {"id": 71, "path": ".github/workflows/junie-pr-fix.yml"}
         self.run = {
             "id": FIX_SOURCE_RUN_ID,
@@ -259,10 +265,7 @@ class FakeFixGitHubAPI:
             "state": "open",
             "created_at": (now - timedelta(days=1)).isoformat().replace("+00:00", "Z"),
             "title": "Booking confirmation",
-            "body": (
-                "## Исходное Issue\n"
-                f"https://github.com/{REPOSITORY}/issues/18\n"
-            ),
+            "body": (f"## Исходное Issue\nhttps://github.com/{REPOSITORY}/issues/18\n"),
             "changed_files": 1,
             "base": {"ref": "main", "repo": {"id": REPOSITORY_ID}},
             "head": {
@@ -355,7 +358,10 @@ class FakeFixGitHubAPI:
                 "content": base64.b64encode(self.current_content.encode()).decode(),
             }
         if f"/actions/workflows/{self.fix_workflow['id']}/runs?" in path:
-            return {"total_count": len(self.workflow_runs), "workflow_runs": self.workflow_runs}
+            return {
+                "total_count": len(self.workflow_runs),
+                "workflow_runs": self.workflow_runs,
+            }
         if "/actions/runs/" in path and "/jobs?" in path:
             for (run_id, attempt), jobs in self.job_reservations.items():
                 if f"/actions/runs/{run_id}/attempts/{attempt}/jobs?" in path:
@@ -366,7 +372,10 @@ class FakeFixGitHubAPI:
     def get_paginated(self, path: str) -> list[dict[str, Any]]:
         if path.startswith(f"/repos/{REPOSITORY}/pulls/{PULL_NUMBER}/files?"):
             return [self.file]
-        if path == f"/repos/{REPOSITORY}/issues/{PULL_NUMBER}/comments?per_page=100&page=1":
+        if (
+            path
+            == f"/repos/{REPOSITORY}/issues/{PULL_NUMBER}/comments?per_page=100&page=1"
+        ):
             return self.comments
         return []
 
@@ -387,7 +396,9 @@ class FakeFixGitHubAPI:
         }
 
 
-def prepared_fix_context(api: FakeFixGitHubAPI | None = None) -> tuple[FakeFixGitHubAPI, dict[str, Any]]:
+def prepared_fix_context(
+    api: FakeFixGitHubAPI | None = None,
+) -> tuple[FakeFixGitHubAPI, dict[str, Any]]:
     api = api or FakeFixGitHubAPI()
     signal = build_fix_signal(
         "pull_request_review_comment" if api.inline else "issue_comment",
@@ -420,7 +431,9 @@ class SourceRunFilteringTests(unittest.TestCase):
         self.assertIn("new = True", context["files"][0]["current_source"])
         self.assertEqual([], context["evidence_gaps"])
 
-    def test_explicitly_trusted_bot_author_is_not_rejected_by_account_type(self) -> None:
+    def test_explicitly_trusted_bot_author_is_not_rejected_by_account_type(
+        self,
+    ) -> None:
         self.api.pull["user"] = {"id": 303, "login": "release-bot", "type": "Bot"}
 
         context = prepare_review(
@@ -431,9 +444,7 @@ class SourceRunFilteringTests(unittest.TestCase):
 
     def test_trusted_author_can_be_configured_by_stable_user_id(self) -> None:
         self.api.pull["user"] = {"id": 303, "login": "renamed-bot", "type": "Bot"}
-        context = prepare_review(
-            workflow_event(), self.api, "Review rules", {"id:303"}
-        )
+        context = prepare_review(workflow_event(), self.api, "Review rules", {"id:303"})
 
         self.assertEqual(303, context["author"]["id"])
 
@@ -524,7 +535,10 @@ class SourceRunFilteringTests(unittest.TestCase):
         context = self.prepare()
 
         self.assertTrue(
-            any("check-run results" in item.casefold() for item in context["evidence_gaps"])
+            any(
+                "check-run results" in item.casefold()
+                for item in context["evidence_gaps"]
+            )
         )
         self.assertTrue(
             any("combined commit status" in item for item in context["evidence_gaps"])
@@ -535,9 +549,7 @@ class SourceRunFilteringTests(unittest.TestCase):
 
         context = self.prepare()
 
-        self.assertTrue(
-            any("Issue #18" in item for item in context["evidence_gaps"])
-        )
+        self.assertTrue(any("Issue #18" in item for item in context["evidence_gaps"]))
 
 
 class ReviewResultValidationTests(unittest.TestCase):
@@ -585,17 +597,13 @@ class PublicationTests(unittest.TestCase):
         self.context_path = Path(self.temp_dir.name) / "context.json"
         self.result_path = Path(self.temp_dir.name) / "result.json"
         self.context_path.write_text(json.dumps(self.context), encoding="utf-8")
-        self.result_path.write_text(
-            json.dumps(finding_result()), encoding="utf-8"
-        )
+        self.result_path.write_text(json.dumps(finding_result()), encoding="utf-8")
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
     def test_comment_contains_sha_line_conditions_and_impact(self) -> None:
-        publish_result(
-            self.context_path, self.result_path, self.api, {"vamidojo"}
-        )
+        publish_result(self.context_path, self.result_path, self.api, {"vamidojo"})
 
         self.assertEqual(1, len(self.api.posted))
         body = self.api.posted[0]["body"]
@@ -609,9 +617,7 @@ class PublicationTests(unittest.TestCase):
         self.api.run["pull_requests"][0]["head"]["sha"] = OTHER_SHA
 
         with self.assertRaises(SkipReview):
-            publish_result(
-                self.context_path, self.result_path, self.api, {"vamidojo"}
-            )
+            publish_result(self.context_path, self.result_path, self.api, {"vamidojo"})
         self.assertEqual([], self.api.posted)
 
     def test_same_run_comment_from_github_actions_is_not_duplicated(self) -> None:
@@ -635,9 +641,7 @@ class PublicationTests(unittest.TestCase):
             f"<!-- junie-pr-review:run={RUN_ID};attempt={RUN_ATTEMPT};"
             f"pr={PULL_NUMBER};sha={HEAD_SHA} -->"
         )
-        self.api.comments.append(
-            {"body": marker, "user": {"login": "vamidojo"}}
-        )
+        self.api.comments.append({"body": marker, "user": {"login": "vamidojo"}})
 
         published = publish_result(
             self.context_path, self.result_path, self.api, {"vamidojo"}
@@ -682,20 +686,25 @@ class IsolatedAgentTests(unittest.TestCase):
                 stdout=json.dumps({"result": response}),
             )
 
-        with patch.dict(
-            os.environ,
-            {
-                "JUNIE_API_KEY": "model-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-            },
-            clear=True,
-        ), patch(
-            "scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run
-        ), patch(
-            "scripts.junie_pr_workflow.__file__",
-            str(self.root / "junie-review-input/junie_pr_workflow.py"),
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "JUNIE_API_KEY": "model-key",
+                    "JUNIE_CLI_VERSION": JUNIE_VERSION,
+                    "JUNIE_CLI_BUILD": JUNIE_BUILD,
+                    "JUNIE_MODEL": DEFAULT_MODEL,
+                },
+                clear=True,
+            ),
+            patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run),
+            patch(
+                "scripts.junie_pr_workflow._install_readonly_action_policy"
+            ) as readonly_policy,
+            patch(
+                "scripts.junie_pr_workflow.__file__",
+                str(self.root / "junie-review-input/junie_pr_workflow.py"),
+            ),
         ):
             run_agent(
                 self.context_path,
@@ -714,9 +723,18 @@ class IsolatedAgentTests(unittest.TestCase):
         self.assertNotIn("GITHUB_WORKSPACE", agent_call["env"])
         self.assertEqual(self.workspace.resolve(), agent_call["cwd"])
         self.assertFalse((self.workspace / ".git").exists())
-        self.assertEqual(0o400, (self.workspace / "review-context.json").stat().st_mode & 0o777)
+        self.assertEqual(
+            0o400, (self.workspace / "review-context.json").stat().st_mode & 0o777
+        )
         self.assertEqual(0o500, self.workspace.stat().st_mode & 0o777)
         self.assertNotIn("--trust-project", agent_call["command"])
+        self.assertEqual(
+            "false",
+            agent_call["command"][
+                agent_call["command"].index("--mcp-default-locations") + 1
+            ],
+        )
+        readonly_policy.assert_called_once()
 
     def test_agent_refuses_github_credentials_in_its_environment(self) -> None:
         with patch.dict(
@@ -746,16 +764,19 @@ class IsolatedAgentTests(unittest.TestCase):
         api = FakeGitHubAPI()
         api.pull["head"]["sha"] = OTHER_SHA
         api.run["pull_requests"][0]["head"]["sha"] = OTHER_SHA
-        with patch.dict(
-            os.environ,
-            {
-                "JUNIE_API_KEY": "model-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-            },
-            clear=True,
-        ), patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "JUNIE_API_KEY": "model-key",
+                    "JUNIE_CLI_VERSION": JUNIE_VERSION,
+                    "JUNIE_CLI_BUILD": JUNIE_BUILD,
+                    "JUNIE_MODEL": DEFAULT_MODEL,
+                },
+                clear=True,
+            ),
+            patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run),
+        ):
             with self.assertRaises(SkipReview):
                 run_agent(
                     self.context_path,
@@ -786,7 +807,9 @@ class WorkflowDefinitionTests(unittest.TestCase):
         self.assertIn("permissions: {}", workflow)
         self.assertNotIn("secrets.", workflow)
 
-    def test_privileged_workflow_uses_workflow_run_and_splits_agent_permissions(self) -> None:
+    def test_privileged_workflow_uses_workflow_run_and_splits_agent_permissions(
+        self,
+    ) -> None:
         workflow = (ROOT / ".github/workflows/junie-review-run.yml").read_text(
             encoding="utf-8"
         )
@@ -827,7 +850,9 @@ class WorkflowDefinitionTests(unittest.TestCase):
 
         self.assertNotIn("authorization", request_headers)
 
-    def test_interactive_fix_router_and_privileged_workflow_keep_write_secrets_separate(self) -> None:
+    def test_interactive_fix_router_and_privileged_workflow_keep_write_secrets_separate(
+        self,
+    ) -> None:
         issue_workflow = (ROOT / ".github/workflows/junie.yml").read_text(
             encoding="utf-8"
         )
@@ -858,9 +883,9 @@ class WorkflowDefinitionTests(unittest.TestCase):
         self.assertNotIn("contents: write", fix_workflow)
         self.assertNotIn("actions: write", fix_workflow)
         self.assertEqual(1, fix_workflow.count("secrets.AGENT_GITHUB_TOKEN"))
-        model_step = fix_job.split("- name: Generate a constrained patch\n", 1)[1].split(
-            "\n      - name:", 1
-        )[0]
+        model_step = fix_job.split("- name: Generate a constrained patch\n", 1)[
+            1
+        ].split("\n      - name:", 1)[0]
         self.assertNotIn("GH_TOKEN:", model_step)
         self.assertNotIn("GITHUB_TOKEN", model_step)
         self.assertNotIn("AGENT_GITHUB_TOKEN", model_step)
@@ -878,7 +903,9 @@ class WorkflowDefinitionTests(unittest.TestCase):
         self.assertIn(f"/actions/runs/912/attempts/2", body)
         self.assertIn("run=912;attempt=2;", body)
 
-    def test_browser_workflow_checks_exact_head_and_always_uploads_evidence(self) -> None:
+    def test_browser_workflow_checks_exact_head_and_always_uploads_evidence(
+        self,
+    ) -> None:
         workflow = (ROOT / ".github/workflows/pr-browser-check.yml").read_text(
             encoding="utf-8"
         )
@@ -886,7 +913,9 @@ class WorkflowDefinitionTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", workflow)
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("git rev-parse HEAD", workflow)
-        self.assertIn("npm run test:e2e --prefix frontend -- --trace on --reporter=html", workflow)
+        self.assertIn(
+            "npm run test:e2e --prefix frontend -- --trace on --reporter=html", workflow
+        )
         self.assertIn("if: always()", workflow)
         self.assertIn("frontend/playwright-report/", workflow)
         self.assertIn("frontend/test-results/", workflow)
@@ -900,9 +929,7 @@ class CommentRenderingTests(unittest.TestCase):
     def test_empty_findings_are_reported_as_no_confirmed_defects(self) -> None:
         context = review_context()
 
-        comment = _render_comment(
-            context, {"findings": [], "missing_evidence": []}
-        )
+        comment = _render_comment(context, {"findings": [], "missing_evidence": []})
 
         self.assertIn("Подтверждённых дефектов", comment)
         self.assertIn(HEAD_SHA, comment)
@@ -964,20 +991,30 @@ class PRFixRequestTests(unittest.TestCase):
     def test_common_comment_is_rechecked_and_prepared_as_data(self) -> None:
         api, context = prepared_fix_context()
 
-        self.assertEqual(FIX_COMMENT_BODY.removeprefix("/junie fix "), context["instruction"])
+        self.assertEqual(
+            FIX_COMMENT_BODY.removeprefix("/junie fix "), context["instruction"]
+        )
         self.assertEqual(18, context["source_issue_number"])
         self.assertEqual(HEAD_SHA, context["head_sha"])
         self.assertEqual("README.md", context["files"][0]["path"])
         self.assertEqual("existing\nold text\n", context["files"][0]["current_content"])
         verify_fix_context_current(context, api, {"vamidojo"})
 
-    def test_inline_comment_is_bound_to_current_sha_path_side_and_diff_line(self) -> None:
+    def test_inline_comment_is_bound_to_current_sha_path_side_and_diff_line(
+        self,
+    ) -> None:
         api = FakeFixGitHubAPI()
         api.set_inline_comment()
         _, context = prepared_fix_context(api)
 
         self.assertEqual(
-            {"path": "README.md", "line": 2, "side": "RIGHT", "commit_id": HEAD_SHA, "diff_hunk": api.file["patch"]},
+            {
+                "path": "README.md",
+                "line": 2,
+                "side": "RIGHT",
+                "commit_id": HEAD_SHA,
+                "diff_hunk": api.file["patch"],
+            },
             context["inline"],
         )
 
@@ -998,7 +1035,9 @@ class PRFixRequestTests(unittest.TestCase):
         api.comment["user"] = {"id": 303, "login": "renovate[bot]", "type": "Bot"}
         signal = build_fix_signal("issue_comment", api.signal_payload())
         with self.assertRaises(SkipReview):
-            prepare_fix_context(api.signal_event, signal, api, {"vamidojo", "renovate[bot]"})
+            prepare_fix_context(
+                api.signal_event, signal, api, {"vamidojo", "renovate[bot]"}
+            )
 
     def test_untrusted_human_author_is_rejected(self) -> None:
         api = FakeFixGitHubAPI()
@@ -1008,7 +1047,9 @@ class PRFixRequestTests(unittest.TestCase):
         with self.assertRaises(SkipReview):
             prepare_fix_context(api.signal_event, signal, api, {"vamidojo"})
 
-    def test_edited_comment_and_closed_or_fork_pr_are_rejected_after_acceptance(self) -> None:
+    def test_edited_comment_and_closed_or_fork_pr_are_rejected_after_acceptance(
+        self,
+    ) -> None:
         api, context = prepared_fix_context()
         api.comment["body"] += " edited"
         with self.assertRaises(SkipReview):
@@ -1042,8 +1083,10 @@ class PRFixRequestTests(unittest.TestCase):
 
         api = FakeFixGitHubAPI()
         api.run["created_at"] = (
-            datetime.now(timezone.utc) + timedelta(minutes=20)
-        ).isoformat().replace("+00:00", "Z")
+            (datetime.now(timezone.utc) + timedelta(minutes=20))
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
         signal = build_fix_signal("issue_comment", api.signal_payload())
         with self.assertRaises(SkipReview):
             prepare_fix_context(api.signal_event, signal, api, {"vamidojo"})
@@ -1076,8 +1119,7 @@ class PRFixBudgetTests(unittest.TestCase):
         comment_id: int = FIX_COMMENT_ID,
     ) -> None:
         signal_title = (
-            f"Junie PR signal PR={PULL_NUMBER} COMMENT={comment_id} "
-            "EVENT=issue_comment"
+            f"Junie PR signal PR={PULL_NUMBER} COMMENT={comment_id} EVENT=issue_comment"
         )
         run_name = (
             f"Junie PR fix | {signal_title} | source_run={source_run_id} "
@@ -1087,7 +1129,9 @@ class PRFixBudgetTests(unittest.TestCase):
             {
                 "id": run_id,
                 "run_attempt": attempt,
-                "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "created_at": datetime.now(timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z"),
                 "display_title": run_name,
             }
         )
@@ -1104,7 +1148,9 @@ class PRFixBudgetTests(unittest.TestCase):
                 },
             ]
 
-    def test_counts_only_workflow_attempts_with_a_started_reservation_step(self) -> None:
+    def test_counts_only_workflow_attempts_with_a_started_reservation_step(
+        self,
+    ) -> None:
         self.add_reservation(601, 1001)
         self.add_reservation(602, 1002)
         self.api.job_reservations[(602, 1)][0]["steps"][0]["conclusion"] = "cancelled"
@@ -1118,7 +1164,9 @@ class PRFixBudgetTests(unittest.TestCase):
             {
                 "id": 603,
                 "run_attempt": 1,
-                "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "created_at": datetime.now(timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z"),
                 "display_title": (
                     f"Junie PR fix | Junie PR signal PR={PULL_NUMBER} COMMENT={FIX_COMMENT_ID} "
                     "EVENT=issue_comment | source_run=1003 source_attempt=1"
@@ -1151,18 +1199,20 @@ class PRFixBudgetTests(unittest.TestCase):
         self.add_reservation(602, 1002)
         self.add_reservation(603, 1003)
 
-        decision = reserve_fix_request(
-            self.context, self.api, {"vamidojo"}, 700, 1
-        )
+        decision = reserve_fix_request(self.context, self.api, {"vamidojo"}, 700, 1)
 
         self.assertFalse(decision["eligible"])
         self.assertEqual("limit_exhausted", decision["status"])
 
     def test_cancelled_and_rerun_attempts_share_the_pr_budget(self) -> None:
         self.add_reservation(700, FIX_SOURCE_RUN_ID, attempt=3)
-        for attempt, conclusion in enumerate(("cancelled", "timed_out", "failure"), start=1):
+        for attempt, conclusion in enumerate(
+            ("cancelled", "timed_out", "failure"), start=1
+        ):
             self.api.job_reservations[(700, attempt)][0]["conclusion"] = conclusion
-            self.api.job_reservations[(700, attempt)][0]["steps"][0]["conclusion"] = conclusion
+            self.api.job_reservations[(700, attempt)][0]["steps"][0]["conclusion"] = (
+                conclusion
+            )
 
         count, duplicate = count_fix_reservations(self.context, self.api, 700, 4)
         decision = reserve_fix_request(self.context, self.api, {"vamidojo"}, 700, 4)
@@ -1181,8 +1231,13 @@ class PRFixBudgetTests(unittest.TestCase):
 
         expired_context = dict(self.context)
         expired_context["created_at"] = (
-            datetime.now(timezone.utc) - timedelta(days=FIX_HISTORY_RETENTION_DAYS + 1)
-        ).isoformat().replace("+00:00", "Z")
+            (
+                datetime.now(timezone.utc)
+                - timedelta(days=FIX_HISTORY_RETENTION_DAYS + 1)
+            )
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
         with self.assertRaises(WorkflowError):
             count_fix_reservations(expired_context, FakeFixGitHubAPI(), 700, 1)
 
@@ -1191,11 +1246,15 @@ class PRFixBudgetTests(unittest.TestCase):
             "timeout", _fix_failure_status("admitted", "cancelled", "skipped", "infra")
         )
         self.assertEqual(
-            "agent_failed", _fix_failure_status("admitted", "failure", "skipped", "agent_failed")
+            "agent_failed",
+            _fix_failure_status("admitted", "failure", "skipped", "agent_failed"),
         )
-        self.assertEqual("infra", _fix_failure_status("admitted", "failure", "skipped", "infra"))
         self.assertEqual(
-            "limit_exhausted", _fix_failure_status("limit_exhausted", "skipped", "skipped", "infra")
+            "infra", _fix_failure_status("admitted", "failure", "skipped", "infra")
+        )
+        self.assertEqual(
+            "limit_exhausted",
+            _fix_failure_status("limit_exhausted", "skipped", "skipped", "infra"),
         )
         self.assertIsNone(
             _fix_failure_status("duplicate_delivery", "skipped", "skipped", "infra")
@@ -1255,7 +1314,9 @@ class PRFixPatchTests(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             _validate_fix_result({"changes": []}, self.context)
 
-    def test_patch_is_applied_as_one_conventional_commit_with_issue_number(self) -> None:
+    def test_patch_is_applied_as_one_conventional_commit_with_issue_number(
+        self,
+    ) -> None:
         new_sha = apply_fix_patch(
             self.context_path,
             self.result_path,
@@ -1265,7 +1326,10 @@ class PRFixPatchTests(unittest.TestCase):
         )
 
         self.assertEqual(self.head_sha, self.git(["rev-parse", "HEAD^"]))
-        self.assertIn("fix: apply requested PR change (#18)", self.git(["log", "-1", "--pretty=%s"]))
+        self.assertIn(
+            "fix: apply requested PR change (#18)",
+            self.git(["log", "-1", "--pretty=%s"]),
+        )
         self.assertIn(
             "Co-authored-by: Junie <junie@jetbrains.com>",
             self.git(["log", "-1", "--pretty=%B"]),
@@ -1291,14 +1355,19 @@ class PRFixPatchTests(unittest.TestCase):
         ]
         self.result_path.write_text(
             json.dumps(
-                {"changes": [{"path": ".github/workflows/ci.yml", "content": "name: changed\n"}]}
+                {
+                    "changes": [
+                        {
+                            "path": ".github/workflows/ci.yml",
+                            "content": "name: changed\n",
+                        }
+                    ]
+                }
             ),
             encoding="utf-8",
         )
         with self.assertRaises(WorkflowError):
-            _validate_fix_result(
-                json.loads(self.result_path.read_text()), protected
-            )
+            _validate_fix_result(json.loads(self.result_path.read_text()), protected)
         self.assertEqual(self.head_sha, self.git(["rev-parse", "HEAD"]))
 
     def test_push_refuses_a_head_that_changed_after_patch_application(self) -> None:
@@ -1354,7 +1423,9 @@ class PRFixPatchTests(unittest.TestCase):
         self.assertEqual(1, len(push_commands))
         self.assertNotIn("--force", push_commands[0])
         self.assertNotIn("fine-grained-write-token", " ".join(push_commands[0]))
-        self.assertTrue(push_commands[0][-1].endswith("refs/heads/feature/confirmation"))
+        self.assertTrue(
+            push_commands[0][-1].endswith("refs/heads/feature/confirmation")
+        )
         self.assertEqual(self.git(["rev-parse", "HEAD"]), new_sha)
 
 
@@ -1392,22 +1463,25 @@ class IsolatedFixAgentTests(unittest.TestCase):
                 stdout=json.dumps({"result": json.dumps(result)}),
             )
 
-        with patch.dict(
-            os.environ,
-            {
-                "JUNIE_API_KEY": "model-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-                "GITHUB_RUN_ID": "912",
-                "GITHUB_RUN_ATTEMPT": "2",
-            },
-            clear=True,
-        ), patch(
-            "scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run
-        ), patch(
-            "scripts.junie_pr_workflow.__file__",
-            str(self.root / "junie-pr-fix-context/junie_pr_workflow.py"),
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "JUNIE_API_KEY": "model-key",
+                    "JUNIE_CLI_VERSION": JUNIE_VERSION,
+                    "JUNIE_CLI_BUILD": JUNIE_BUILD,
+                    "JUNIE_MODEL": DEFAULT_MODEL,
+                    "GITHUB_RUN_ID": "912",
+                    "GITHUB_RUN_ATTEMPT": "2",
+                },
+                clear=True,
+            ),
+            patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run),
+            patch("scripts.junie_pr_workflow._install_readonly_action_policy"),
+            patch(
+                "scripts.junie_pr_workflow.__file__",
+                str(self.root / "junie-pr-fix-context/junie_pr_workflow.py"),
+            ),
         ):
             run_fix_agent(
                 self.context_path,
@@ -1423,16 +1497,27 @@ class IsolatedFixAgentTests(unittest.TestCase):
         self.assertEqual(912, status_data["run_id"])
         self.assertEqual(2, status_data["run_attempt"])
         self.assertEqual(self.context["head_sha"], status_data["head_sha"])
-        self.assertEqual("README.md", json.loads(self.result_path.read_text())["changes"][0]["path"])
+        self.assertEqual(
+            "README.md", json.loads(self.result_path.read_text())["changes"][0]["path"]
+        )
         agent_call = calls[1]
         self.assertNotIn("GH_TOKEN", agent_call["env"])
         self.assertNotIn("GITHUB_TOKEN", agent_call["env"])
+        self.assertNotIn("AGENT_GITHUB_TOKEN", agent_call["env"])
         self.assertNotIn("ACTIONS_RUNTIME_TOKEN", agent_call["env"])
         self.assertNotIn("JUNIE_API_KEY", agent_call["env"])
         self.assertNotIn("GITHUB_WORKSPACE", agent_call["env"])
+        self.assertEqual(
+            "false",
+            agent_call["command"][
+                agent_call["command"].index("--mcp-default-locations") + 1
+            ],
+        )
         self.assertFalse((self.workspace / ".git").exists())
 
-    def test_changed_head_blocks_model_call_and_records_infrastructure_status(self) -> None:
+    def test_changed_head_blocks_model_call_and_records_infrastructure_status(
+        self,
+    ) -> None:
         calls: list[list[str]] = []
 
         def fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
@@ -1443,25 +1528,29 @@ class IsolatedFixAgentTests(unittest.TestCase):
             )
 
         self.api.pull["head"]["sha"] = OTHER_SHA
-        with patch.dict(
-            os.environ,
-            {
-                "JUNIE_API_KEY": "model-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-            },
-            clear=True,
-        ), patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run):
-            with self.assertRaises(SkipReview):
-                run_fix_agent(
-                    self.context_path,
-                    self.result_path,
-                    self.status_path,
-                    self.workspace,
-                    {"vamidojo"},
-                    self.api,
-                )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "JUNIE_API_KEY": "model-key",
+                    "JUNIE_CLI_VERSION": JUNIE_VERSION,
+                    "JUNIE_CLI_BUILD": JUNIE_BUILD,
+                    "JUNIE_MODEL": DEFAULT_MODEL,
+                },
+                clear=True,
+            ),
+            patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run),
+            patch("scripts.junie_pr_workflow._install_readonly_action_policy"),
+            self.assertRaises(SkipReview),
+        ):
+            run_fix_agent(
+                self.context_path,
+                self.result_path,
+                self.status_path,
+                self.workspace,
+                {"vamidojo"},
+                self.api,
+            )
 
         self.assertEqual([["junie", "--version"]], calls)
         self.assertEqual("infra", json.loads(self.status_path.read_text())["status"])
@@ -1475,25 +1564,29 @@ class IsolatedFixAgentTests(unittest.TestCase):
                 )
             raise subprocess.TimeoutExpired(command, timeout=360)
 
-        with patch.dict(
-            os.environ,
-            {
-                "JUNIE_API_KEY": "model-key",
-                "JUNIE_CLI_VERSION": JUNIE_VERSION,
-                "JUNIE_CLI_BUILD": JUNIE_BUILD,
-                "JUNIE_MODEL": DEFAULT_MODEL,
-            },
-            clear=True,
-        ), patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run):
-            with self.assertRaises(WorkflowError):
-                run_fix_agent(
-                    self.context_path,
-                    self.result_path,
-                    self.status_path,
-                    self.workspace,
-                    {"vamidojo"},
-                    self.api,
-                )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "JUNIE_API_KEY": "model-key",
+                    "JUNIE_CLI_VERSION": JUNIE_VERSION,
+                    "JUNIE_CLI_BUILD": JUNIE_BUILD,
+                    "JUNIE_MODEL": DEFAULT_MODEL,
+                },
+                clear=True,
+            ),
+            patch("scripts.junie_pr_workflow.subprocess.run", side_effect=fake_run),
+            patch("scripts.junie_pr_workflow._install_readonly_action_policy"),
+            self.assertRaises(WorkflowError),
+        ):
+            run_fix_agent(
+                self.context_path,
+                self.result_path,
+                self.status_path,
+                self.workspace,
+                {"vamidojo"},
+                self.api,
+            )
 
         self.assertEqual("timeout", json.loads(self.status_path.read_text())["status"])
 

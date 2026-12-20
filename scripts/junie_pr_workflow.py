@@ -19,6 +19,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.junie_cli_policy import PolicyError, install_readonly_allowlist
+
 REPOSITORY = "vamidojo/ai-for-developers-project-387"
 REVIEW_WORKFLOW = ".github/workflows/junie-review.yml"
 ISSUE_WORKFLOW = ".github/workflows/junie.yml"
@@ -61,6 +67,13 @@ class WorkflowError(Exception):
 
 class SkipReview(Exception):
     """The source run is not an eligible review request."""
+
+
+def _install_readonly_action_policy() -> None:
+    try:
+        install_readonly_allowlist()
+    except PolicyError as error:
+        raise WorkflowError(str(error)) from error
 
 
 class GitHubAPI:
@@ -211,16 +224,19 @@ def _verified_source(
     trusted_authors: set[str],
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     repository = api.get(f"/repos/{REPOSITORY}")
-    repository_name = repository.get("full_name") if isinstance(repository, dict) else None
-    if not isinstance(repository_name, str) or repository_name.casefold() != REPOSITORY.casefold():
+    repository_name = (
+        repository.get("full_name") if isinstance(repository, dict) else None
+    )
+    if (
+        not isinstance(repository_name, str)
+        or repository_name.casefold() != REPOSITORY.casefold()
+    ):
         raise WorkflowError("Could not verify the canonical repository")
     repository_id = _integer(repository.get("id"))
     if repository_id is None:
         raise WorkflowError("GitHub returned an invalid repository identity")
 
-    run = api.get(
-        f"/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}"
-    )
+    run = api.get(f"/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}")
     if not isinstance(run, dict):
         raise WorkflowError("GitHub returned an invalid source workflow run")
     if (
@@ -238,7 +254,9 @@ def _verified_source(
     if workflow_id is None:
         raise SkipReview("source_workflow_not_trusted")
     workflow = api.get(f"/repos/{REPOSITORY}/actions/workflows/{workflow_id}")
-    canonical_workflow = api.get(f"/repos/{REPOSITORY}/actions/workflows/junie-review.yml")
+    canonical_workflow = api.get(
+        f"/repos/{REPOSITORY}/actions/workflows/junie-review.yml"
+    )
     if (
         not isinstance(workflow, dict)
         or not isinstance(canonical_workflow, dict)
@@ -431,10 +449,14 @@ def _collect_context(
                     )
                     if len(content) > MAX_FILE_CONTENT_LENGTH:
                         content = ""
-                        evidence_gaps.append(f"Full source for {path} exceeded the review limit.")
+                        evidence_gaps.append(
+                            f"Full source for {path} exceeded the review limit."
+                        )
                     elif len(content) > content_budget:
                         content = ""
-                        evidence_gaps.append(f"Full source for {path} was omitted to limit review context.")
+                        evidence_gaps.append(
+                            f"Full source for {path} was omitted to limit review context."
+                        )
                     else:
                         content_budget -= len(content)
                         source_files_loaded += 1
@@ -443,7 +465,9 @@ def _collect_context(
             except (WorkflowError, ValueError):
                 evidence_gaps.append(f"Full source for {path} could not be loaded.")
         elif item.get("status") != "removed":
-            evidence_gaps.append(f"Full source for {path} was omitted to limit review context.")
+            evidence_gaps.append(
+                f"Full source for {path} was omitted to limit review context."
+            )
         if not isinstance(patch, str):
             evidence_gaps.append(f"GitHub did not provide a diff hunk for {path}.")
         changed_files.append(
@@ -468,7 +492,9 @@ def _collect_context(
             comments = api.get_paginated(
                 f"/repos/{REPOSITORY}/issues/{issue_number}/comments?per_page=100&page=1"
             )
-            issue_user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+            issue_user = (
+                issue.get("user") if isinstance(issue.get("user"), dict) else {}
+            )
             issue_context.append(
                 {
                     "number": issue_number,
@@ -477,7 +503,9 @@ def _collect_context(
                     "state": issue.get("state"),
                     "user": issue_user.get("login"),
                     "html_url": issue.get("html_url"),
-                    "comments": [_curate_comment(comment) for comment in comments[-30:]],
+                    "comments": [
+                        _curate_comment(comment) for comment in comments[-30:]
+                    ],
                 }
             )
         except WorkflowError:
@@ -515,7 +543,9 @@ def _collect_context(
     )
     approval_link = re.search(r"https://github\.com/", approval_section, re.IGNORECASE)
     if approval_link is None:
-        evidence_gaps.append("The PR description contains no recognizable human-approval link.")
+        evidence_gaps.append(
+            "The PR description contains no recognizable human-approval link."
+        )
 
     check_context: dict[str, Any] = {}
     try:
@@ -538,7 +568,9 @@ def _collect_context(
             if len(check_runs) >= reported_check_count or len(page_checks) < 100:
                 break
         if reported_check_count is not None and len(check_runs) < reported_check_count:
-            evidence_gaps.append("Not all check runs for the reviewed SHA could be loaded.")
+            evidence_gaps.append(
+                "Not all check runs for the reviewed SHA could be loaded."
+            )
         check_context["check_runs"] = [
             {
                 "name": item.get("name"),
@@ -613,9 +645,7 @@ def _collect_context(
         "review_guidelines": review_guidelines,
         "files": changed_files,
         "linked_issues": issue_context,
-        "discussion_comments": [
-            _curate_comment(item) for item in comments[-50:]
-        ],
+        "discussion_comments": [_curate_comment(item) for item in comments[-50:]],
         "reviews": [
             {
                 "user": (item.get("user") or {}).get("login")
@@ -629,9 +659,7 @@ def _collect_context(
             }
             for item in reviews[-50:]
         ],
-        "inline_comments": [
-            _curate_comment(item) for item in inline_comments[-50:]
-        ],
+        "inline_comments": [_curate_comment(item) for item in inline_comments[-50:]],
         "checks": check_context,
         "evidence_gaps": list(dict.fromkeys(evidence_gaps)),
     }
@@ -642,7 +670,10 @@ def _collect_context(
 
 
 def prepare_review(
-    event: dict[str, Any], api: GitHubAPI, review_guidelines: str, trusted_authors: set[str]
+    event: dict[str, Any],
+    api: GitHubAPI,
+    review_guidelines: str,
+    trusted_authors: set[str],
 ) -> dict[str, Any]:
     event_repository = event.get("repository")
     source = event.get("workflow_run")
@@ -658,9 +689,7 @@ def prepare_review(
     run_attempt = _integer(source.get("run_attempt"))
     if run_id is None or run_attempt is None:
         raise SkipReview("invalid_source_run_identity")
-    repository, run, pull = _verified_source(
-        api, run_id, run_attempt, trusted_authors
-    )
+    repository, run, pull = _verified_source(api, run_id, run_attempt, trusted_authors)
     if _integer(event_repository.get("id")) != _integer(repository.get("id")):
         raise SkipReview("event_repository_mismatch")
     return _collect_context(api, pull, run, review_guidelines)
@@ -725,9 +754,7 @@ def verify_pr_head_current(
         raise SkipReview("pull_request_head_changed")
 
 
-def _validate_review_result(
-    raw_result: Any, context: dict[str, Any]
-) -> dict[str, Any]:
+def _validate_review_result(raw_result: Any, context: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw_result, dict) or set(raw_result) != {
         "findings",
         "missing_evidence",
@@ -911,7 +938,7 @@ def run_fix_agent(
     api: GitHubAPI | None = None,
 ) -> None:
     _write_status_file(status_path, "infra")
-    if "GH_TOKEN" in os.environ or "GITHUB_TOKEN" in os.environ:
+    if {"GH_TOKEN", "GITHUB_TOKEN", "AGENT_GITHUB_TOKEN"}.intersection(os.environ):
         raise WorkflowError("GitHub API credentials must not be available to Junie")
     try:
         context = json.loads(context_path.read_text(encoding="utf-8"))
@@ -931,7 +958,9 @@ def run_fix_agent(
         or expected_build != JUNIE_BUILD
         or model != DEFAULT_MODEL
     ):
-        raise WorkflowError("Junie CLI version or model differs from the pinned configuration")
+        raise WorkflowError(
+            "Junie CLI version or model differs from the pinned configuration"
+        )
     root = _workflow_root().resolve()
     if not (root / "AGENTS.md").is_file():
         root = Path(__file__).resolve().parent
@@ -988,6 +1017,7 @@ def run_fix_agent(
     ):
         raise WorkflowError("Installed Junie CLI does not match the pinned version")
     verify_fix_context_current(context, api or GitHubAPI(""), trusted_authors)
+    _install_readonly_action_policy()
     _write_status_file(status_path, "agent_running", context)
     try:
         process = subprocess.run(
@@ -999,6 +1029,8 @@ def run_fix_agent(
                 model,
                 "--effort",
                 "low",
+                "--mcp-default-locations",
+                "false",
                 "--skip-update-check",
                 "--max-steps=20",
                 "--project",
@@ -1079,9 +1111,10 @@ def apply_fix_patch(
     root = checkout_dir.resolve()
     if not root.is_dir():
         raise WorkflowError("Checked-out PR workspace is unavailable")
-    if _git_command(root, ["rev-parse", "HEAD"]).casefold() != str(
-        context.get("head_sha") or ""
-    ).casefold():
+    if (
+        _git_command(root, ["rev-parse", "HEAD"]).casefold()
+        != str(context.get("head_sha") or "").casefold()
+    ):
         raise SkipReview("pull_request_head_changed")
     if _git_command(root, ["status", "--porcelain", "--untracked-files=all"]):
         raise WorkflowError("PR checkout is not clean before patch application")
@@ -1094,13 +1127,17 @@ def apply_fix_patch(
     for change in result["changes"]:
         path = change["path"]
         if _fix_path_is_protected(path) or path not in source_files:
-            raise WorkflowError("Refusing to apply a protected or unrequested file change")
+            raise WorkflowError(
+                "Refusing to apply a protected or unrequested file change"
+            )
         candidate = root / path
         if candidate.is_symlink():
             raise WorkflowError("Refusing to write through a symlink")
         target = candidate.resolve()
         if not target.is_relative_to(root) or not target.is_file():
-            raise WorkflowError("Fix target is not a regular file inside the PR checkout")
+            raise WorkflowError(
+                "Fix target is not a regular file inside the PR checkout"
+            )
         try:
             original = target.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
@@ -1121,7 +1158,14 @@ def apply_fix_patch(
     if issue_number is None:
         raise WorkflowError("The source Issue number is required for the fix commit")
     _git_command(root, ["config", "user.name", "github-actions[bot]"])
-    _git_command(root, ["config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
+    _git_command(
+        root,
+        [
+            "config",
+            "user.email",
+            "41898282+github-actions[bot]@users.noreply.github.com",
+        ],
+    )
     _git_command(
         root,
         [
@@ -1312,7 +1356,7 @@ def run_agent(
     api: GitHubAPI,
     trusted_authors: set[str],
 ) -> None:
-    if "GH_TOKEN" in os.environ or "GITHUB_TOKEN" in os.environ:
+    if {"GH_TOKEN", "GITHUB_TOKEN", "AGENT_GITHUB_TOKEN"}.intersection(os.environ):
         raise WorkflowError("GitHub API credentials must not be available to Junie")
     try:
         context = json.loads(context_path.read_text(encoding="utf-8"))
@@ -1331,7 +1375,9 @@ def run_agent(
         or expected_build != JUNIE_BUILD
         or model != DEFAULT_MODEL
     ):
-        raise WorkflowError("Junie CLI version or model differs from the pinned configuration")
+        raise WorkflowError(
+            "Junie CLI version or model differs from the pinned configuration"
+        )
     root = _workflow_root().resolve()
     if not (root / "AGENTS.md").is_file():
         root = Path(__file__).resolve().parent
@@ -1384,6 +1430,7 @@ def run_agent(
     if version.returncode != 0 or version.stdout.strip() != expected_output:
         raise WorkflowError("Installed Junie CLI does not match the pinned version")
     verify_pr_head_current(context, api, trusted_authors)
+    _install_readonly_action_policy()
     prompt = _review_prompt(context_file)
     try:
         process = subprocess.run(
@@ -1395,6 +1442,8 @@ def run_agent(
                 model,
                 "--effort",
                 "low",
+                "--mcp-default-locations",
+                "false",
                 "--skip-update-check",
                 "--max-steps=20",
                 "--project",
@@ -1444,9 +1493,7 @@ def _markdown_text(value: str) -> str:
     return escaped_html
 
 
-def _render_comment(
-    context: dict[str, Any], result: dict[str, Any]
-) -> str:
+def _render_comment(context: dict[str, Any], result: dict[str, Any]) -> str:
     run_url = context.get("source_run_url") or "(workflow run link unavailable)"
     lines = [
         "## Независимое ревью PR",
@@ -1469,14 +1516,10 @@ def _render_comment(
         lines.append("Подтверждённых дефектов в проверенном diff не найдено.")
     if result["missing_evidence"]:
         lines.extend(["", "### Недостающие или незавершённые доказательства"])
-        lines.extend(
-            f"- {_markdown_text(item)}" for item in result["missing_evidence"]
-        )
+        lines.extend(f"- {_markdown_text(item)}" for item in result["missing_evidence"])
     if context.get("evidence_gaps"):
         lines.extend(["", "### Недоступный контекст"])
-        lines.extend(
-            f"- {_markdown_text(item)}" for item in context["evidence_gaps"]
-        )
+        lines.extend(f"- {_markdown_text(item)}" for item in context["evidence_gaps"])
     lines.extend(["", _review_marker(context)])
     comment = "\n".join(lines)
     if len(comment) > 60_000:
@@ -1494,7 +1537,9 @@ def publish_result(
         context = json.loads(context_path.read_text(encoding="utf-8"))
         raw_result = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
-        raise WorkflowError("Could not read the prepared review and validated result") from error
+        raise WorkflowError(
+            "Could not read the prepared review and validated result"
+        ) from error
     if not isinstance(context, dict):
         raise WorkflowError("Prepared review context is invalid")
     result = _validate_review_result(raw_result, context)
@@ -1517,9 +1562,11 @@ def publish_result(
     # Re-check immediately before posting so a delayed review cannot describe an old head as current.
     current_pull = verify_review_current(context, api, trusted_authors)
     current_head = current_pull.get("head")
-    if not isinstance(current_head, dict) or str(current_head.get("sha") or "").casefold() != str(
-        context.get("head_sha") or ""
-    ).casefold():
+    if (
+        not isinstance(current_head, dict)
+        or str(current_head.get("sha") or "").casefold()
+        != str(context.get("head_sha") or "").casefold()
+    ):
         raise SkipReview("pull_request_head_changed")
     api.create_comment(pull_number, _render_comment(context, result))
     return True
@@ -1528,7 +1575,9 @@ def publish_result(
 def build_fix_signal(event_name: str, event: dict[str, Any]) -> dict[str, Any]:
     if event_name == "issue_comment":
         issue = event.get("issue")
-        if not isinstance(issue, dict) or not isinstance(issue.get("pull_request"), dict):
+        if not isinstance(issue, dict) or not isinstance(
+            issue.get("pull_request"), dict
+        ):
             raise SkipReview("not_a_pull_request_comment")
         pull_number = _integer(issue.get("number"))
     elif event_name == "pull_request_review_comment":
@@ -1569,7 +1618,9 @@ def _verified_fix_signal_source(
     if run_id is None or run_attempt is None:
         raise SkipReview("invalid_signal_run_identity")
     repository = api.get(f"/repos/{REPOSITORY}")
-    repository_name = repository.get("full_name") if isinstance(repository, dict) else None
+    repository_name = (
+        repository.get("full_name") if isinstance(repository, dict) else None
+    )
     if not isinstance(repository, dict) or not isinstance(repository_name, str):
         raise WorkflowError("Could not load the canonical repository")
     repository_id = _integer(repository.get("id"))
@@ -1579,9 +1630,7 @@ def _verified_fix_signal_source(
         or _integer(event_repository.get("id")) != repository_id
     ):
         raise SkipReview("signal_repository_mismatch")
-    run = api.get(
-        f"/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}"
-    )
+    run = api.get(f"/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}")
     if (
         not isinstance(run, dict)
         or _integer(run.get("id")) != run_id
@@ -1652,9 +1701,7 @@ def _is_bot_user(user: Any) -> bool:
     ).casefold().endswith("[bot]")
 
 
-def _live_fix_comment(
-    api: GitHubAPI, context: dict[str, Any]
-) -> dict[str, Any]:
+def _live_fix_comment(api: GitHubAPI, context: dict[str, Any]) -> dict[str, Any]:
     comment_id = _integer(context.get("comment_id"))
     pull_number = _integer(context.get("pull_number"))
     kind = context.get("comment_kind")
@@ -1668,16 +1715,19 @@ def _live_fix_comment(
     elif kind == "pull_request_review_comment":
         comment = api.get(f"/repos/{REPOSITORY}/pulls/comments/{comment_id}")
         expected_url = f"https://api.github.com/repos/{REPOSITORY}/pulls/{pull_number}"
-        if not isinstance(comment, dict) or comment.get("pull_request_url") != expected_url:
+        if (
+            not isinstance(comment, dict)
+            or comment.get("pull_request_url") != expected_url
+        ):
             raise SkipReview("comment_target_mismatch")
     else:
         raise WorkflowError("Fix context has an unsupported comment kind")
     if _integer(comment.get("id")) != comment_id:
         raise SkipReview("comment_identity_mismatch")
     body = comment.get("body")
-    if not isinstance(body, str) or hashlib.sha256(body.encode("utf-8")).hexdigest() != context.get(
-        "comment_sha256"
-    ):
+    if not isinstance(body, str) or hashlib.sha256(
+        body.encode("utf-8")
+    ).hexdigest() != context.get("comment_sha256"):
         raise SkipReview("comment_was_changed")
     if _is_bot_user(comment.get("user")) or not _author_is_trusted(
         comment.get("user"), set(context.get("trusted_authors", []))
@@ -1719,9 +1769,7 @@ def _verify_fix_pull(
         or not _same_repository(head.get("repo"), repository_id)
         or str(head.get("sha") or "").casefold() != head_sha.casefold()
         or str(head.get("ref") or "") != context.get("head_ref")
-        or not _author_is_trusted(
-            context.get("comment_author"), trusted_authors
-        )
+        or not _author_is_trusted(context.get("comment_author"), trusted_authors)
         or _is_bot_user(context.get("comment_author"))
     ):
         raise SkipReview("pull_request_head_changed_or_not_eligible")
@@ -1729,9 +1777,7 @@ def _verify_fix_pull(
 
 
 def _source_issue_number(body: str) -> int | None:
-    issue_section = re.search(
-        r"(?ims)^##\s*Исходное Issue\s*\n(.*?)(?=^##\s|\Z)", body
-    )
+    issue_section = re.search(r"(?ims)^##\s*Исходное Issue\s*\n(.*?)(?=^##\s|\Z)", body)
     if issue_section is not None:
         linked = re.search(
             rf"(?:https://github\.com/{re.escape(REPOSITORY)}/issues/|(?<![\w/])#)(\d+)\b",
@@ -1755,9 +1801,7 @@ def _changed_line_ranges_for_side(patch: Any, side: str) -> list[list[int]]:
     new_line: int | None = None
     for line in patch.splitlines():
         if line.startswith("@@"):
-            hunk = re.match(
-                r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line
-            )
+            hunk = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
             if hunk is None:
                 old_line = new_line = None
                 continue
@@ -1851,7 +1895,9 @@ def prepare_fix_context(
             raise SkipReview("comment_target_mismatch")
 
     repository = api.get(f"/repos/{REPOSITORY}")
-    repository_id = _integer(repository.get("id")) if isinstance(repository, dict) else None
+    repository_id = (
+        _integer(repository.get("id")) if isinstance(repository, dict) else None
+    )
     pull = api.get(f"/repos/{REPOSITORY}/pulls/{pull_number}")
     if repository_id is None or not isinstance(pull, dict):
         raise WorkflowError("Could not load the PR target")
@@ -1947,9 +1993,13 @@ def prepare_fix_context(
             side: _changed_line_ranges_for_side(patch, side)
             for side in ("LEFT", "RIGHT")
         }
-        if inline is not None and path == wanted_path and not any(
-            inline["line"] in range(start, end + 1)
-            for start, end in ranges[inline["side"]]
+        if (
+            inline is not None
+            and path == wanted_path
+            and not any(
+                inline["line"] in range(start, end + 1)
+                for start, end in ranges[inline["side"]]
+            )
         ):
             raise SkipReview("inline_comment_position_is_not_in_current_diff")
         files.append(
@@ -1992,7 +2042,10 @@ def prepare_fix_context(
         "source_run_title": source["source_run_title"],
         "files": files,
     }
-    if len(json.dumps(context, ensure_ascii=False, separators=(",", ":"))) > MAX_FIX_CONTEXT_LENGTH:
+    if (
+        len(json.dumps(context, ensure_ascii=False, separators=(",", ":")))
+        > MAX_FIX_CONTEXT_LENGTH
+    ):
         raise SkipReview("fix_context_exceeds_size_limit")
     return context
 
@@ -2099,7 +2152,9 @@ def count_fix_reservations(
         run_id = _integer(run.get("id"))
         maximum_attempt = _integer(run.get("run_attempt"))
         if run_id is None or maximum_attempt is None:
-            raise WorkflowError("Trusted workflow history contains invalid run identifiers")
+            raise WorkflowError(
+                "Trusted workflow history contains invalid run identifiers"
+            )
         run_date = _parse_utc_timestamp(run.get("created_at"))
         if run_date < created_at:
             continue
@@ -2108,10 +2163,14 @@ def count_fix_reservations(
             continue
         title_match = FIX_RUN_TITLE_RE.fullmatch(run_name)
         if title_match is None:
-            raise WorkflowError("A retained PR-fix run has an unverifiable reservation title")
+            raise WorkflowError(
+                "A retained PR-fix run has an unverifiable reservation title"
+            )
         signal_match = SIGNAL_TITLE_RE.fullmatch(title_match.group("signal"))
         if signal_match is None:
-            raise WorkflowError("A retained PR-fix run has an invalid source signal title")
+            raise WorkflowError(
+                "A retained PR-fix run has an invalid source signal title"
+            )
         prior_pull = int(signal_match.group(1))
         prior_comment = int(signal_match.group(2))
         prior_source_run = int(title_match.group("run_id"))
@@ -2265,7 +2324,11 @@ def _publish_command(arguments: argparse.Namespace) -> None:
     published = publish_result(
         arguments.context_file, arguments.result_file, api, trusted
     )
-    print("The validated PR review was published." if published else "This review event was already published.")
+    print(
+        "The validated PR review was published."
+        if published
+        else "This review event was already published."
+    )
 
 
 def _validate_fix_signal_command(arguments: argparse.Namespace) -> None:
@@ -2319,9 +2382,7 @@ def _reserve_fix_command(arguments: argparse.Namespace) -> None:
     if run_id is None or run_attempt is None:
         raise WorkflowError("Trusted workflow run identity is unavailable")
     api = GitHubAPI(os.environ.get("GH_TOKEN", ""))
-    decision = reserve_fix_request(
-        context, api, _fix_authors(), run_id, run_attempt
-    )
+    decision = reserve_fix_request(context, api, _fix_authors(), run_id, run_attempt)
     _emit_outputs(
         {
             "eligible": decision["eligible"],
@@ -2421,7 +2482,11 @@ def _report_fix_command(arguments: argparse.Namespace) -> None:
         raise WorkflowError("Trusted workflow run identity is unavailable")
     api = GitHubAPI(os.environ.get("GH_TOKEN", ""))
     published = report_fix_status(context, api, report_status, run_id, run_attempt)
-    print("PR fix status was published." if published else "PR fix status was not needed or could not be posted.")
+    print(
+        "PR fix status was published."
+        if published
+        else "PR fix status was not needed or could not be posted."
+    )
 
 
 def main() -> int:
