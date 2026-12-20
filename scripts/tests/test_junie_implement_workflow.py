@@ -394,23 +394,85 @@ class AgentResultParsingTests(unittest.TestCase):
 
         self.assertEqual(self.result, _parse_agent_result(stdout))
 
-    def test_parse_agent_result_rejects_ambiguous_or_invalid_results(self) -> None:
-        fenced = f"```json\n{json.dumps(self.result)}\n```"
-        invalid_results = (
-            f"Introductory text\n{fenced}",
-            f"{fenced}\nAdditional text",
-            f"{fenced}\n{fenced}",
-            "```json\nnot JSON\n```",
-            json.dumps({"summary": "Summary only"}),
+    def test_parse_agent_result_reports_safe_failure_stage(self) -> None:
+        invalid_outputs = (
+            ("outer-secret", "Junie result envelope is invalid JSON"),
+            (json.dumps(["outer-secret"]), "Junie result envelope is not a JSON object"),
+            (
+                json.dumps({"token": "outer-secret"}),
+                "Junie result envelope is missing result",
+            ),
+            (
+                json.dumps({"result": {"token": "inner-secret"}}),
+                "Junie result field is not a string (got object)",
+            ),
+            (
+                json.dumps({"result": "inner-secret"}),
+                "Junie result payload is invalid JSON",
+            ),
+            (
+                json.dumps({"result": json.dumps(["inner-secret"])}),
+                "Junie result payload is not a JSON object",
+            ),
         )
 
-        for raw_result in invalid_results:
-            with self.subTest(raw_result=raw_result):
-                stdout = json.dumps({"result": raw_result})
-                with self.assertRaisesRegex(
-                    WorkflowError, "Junie returned an invalid implementation result"
-                ):
+        for stdout, expected_message in invalid_outputs:
+            with self.subTest(expected_message=expected_message):
+                with self.assertRaises(WorkflowError) as raised:
                     _parse_agent_result(stdout)
+                self.assertEqual(expected_message, str(raised.exception))
+                self.assertNotIn("outer-secret", str(raised.exception))
+                self.assertNotIn("inner-secret", str(raised.exception))
+
+    def test_parse_agent_result_reports_schema_errors_without_values(self) -> None:
+        invalid_payloads = (
+            (
+                {"summary": "Summary", "token": "field-secret"},
+                "Junie result payload is missing required fields: risk, rollback",
+            ),
+            (
+                {**self.result, "token": "field-secret"},
+                "Junie result payload contains unexpected fields",
+            ),
+            (
+                {**self.result, "summary": ""},
+                "Junie result field 'summary' is empty",
+            ),
+            (
+                {**self.result, "summary": "x" * (workflow.MAX_RESULT_FIELD + 1)},
+                "Junie result field 'summary' exceeds the maximum length",
+            ),
+        )
+
+        for payload, expected_message in invalid_payloads:
+            with self.subTest(expected_message=expected_message):
+                stdout = json.dumps({"result": json.dumps(payload)})
+                with self.assertRaises(WorkflowError) as raised:
+                    _parse_agent_result(stdout)
+                self.assertEqual(expected_message, str(raised.exception))
+                self.assertNotIn("field-secret", str(raised.exception))
+                self.assertNotIn("x" * 32, str(raised.exception))
+
+    def test_parse_agent_result_reports_invalid_field_types_without_values(self) -> None:
+        invalid_values = (
+            (None, "null"),
+            (False, "boolean"),
+            (12, "number"),
+            (["field-secret"], "array"),
+            ({"value": "field-secret"}, "object"),
+        )
+
+        for value, type_name in invalid_values:
+            with self.subTest(type_name=type_name):
+                payload = {**self.result, "summary": value}
+                stdout = json.dumps({"result": json.dumps(payload)})
+                expected_message = (
+                    f"Junie result field 'summary' is not a string (got {type_name})"
+                )
+                with self.assertRaises(WorkflowError) as raised:
+                    _parse_agent_result(stdout)
+                self.assertEqual(expected_message, str(raised.exception))
+                self.assertNotIn("field-secret", str(raised.exception))
 
 
 class JunieExecutionTests(unittest.TestCase):

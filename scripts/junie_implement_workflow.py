@@ -301,13 +301,18 @@ def _implementation_prompt(context_file: Path, context: dict[str, Any]) -> str:
 def _parse_agent_result(stdout: str) -> dict[str, str]:
     try:
         envelope = json.loads(stdout)
-    except json.JSONDecodeError as error:
-        raise WorkflowError(
-            "Junie returned an invalid implementation result"
-        ) from error
-    raw_result = envelope.get("result") if isinstance(envelope, dict) else None
+    except json.JSONDecodeError:
+        raise WorkflowError("Junie result envelope is invalid JSON") from None
+    if not isinstance(envelope, dict):
+        raise WorkflowError("Junie result envelope is not a JSON object")
+    if "result" not in envelope:
+        raise WorkflowError("Junie result envelope is missing result")
+
+    raw_result = envelope["result"]
     if not isinstance(raw_result, str):
-        raise WorkflowError("Junie returned an invalid implementation result")
+        raise WorkflowError(
+            f"Junie result field is not a string (got {_json_type_name(raw_result)})"
+        )
     raw_result = raw_result.strip()
     fenced_result = re.fullmatch(
         r"```json[ \t]*\r?\n(?P<json>.*?)\r?\n```",
@@ -318,23 +323,53 @@ def _parse_agent_result(stdout: str) -> dict[str, str]:
         raw_result = fenced_result.group("json")
     try:
         result = json.loads(raw_result)
-    except json.JSONDecodeError as error:
+    except json.JSONDecodeError:
+        raise WorkflowError("Junie result payload is invalid JSON") from None
+    if not isinstance(result, dict):
+        raise WorkflowError("Junie result payload is not a JSON object")
+
+    required_fields = ("summary", "risk", "rollback")
+    missing_fields = [key for key in required_fields if key not in result]
+    if missing_fields:
         raise WorkflowError(
-            "Junie returned an invalid implementation result"
-        ) from error
-    if not isinstance(result, dict) or set(result) != {"summary", "risk", "rollback"}:
-        raise WorkflowError("Junie returned an invalid implementation result")
+            "Junie result payload is missing required fields: "
+            + ", ".join(missing_fields)
+        )
+    if any(key not in required_fields for key in result):
+        raise WorkflowError("Junie result payload contains unexpected fields")
+
     validated: dict[str, str] = {}
-    for key in ("summary", "risk", "rollback"):
+    for key in required_fields:
         value = result.get(key)
-        if (
-            not isinstance(value, str)
-            or not value.strip()
-            or len(value) > MAX_RESULT_FIELD
-        ):
-            raise WorkflowError("Junie returned an invalid implementation result")
+        if not isinstance(value, str):
+            raise WorkflowError(
+                f"Junie result field '{key}' is not a string "
+                f"(got {_json_type_name(value)})"
+            )
+        if not value.strip():
+            raise WorkflowError(f"Junie result field '{key}' is empty")
+        if len(value) > MAX_RESULT_FIELD:
+            raise WorkflowError(
+                f"Junie result field '{key}' exceeds the maximum length"
+            )
         validated[key] = value.strip()
     return validated
+
+
+def _json_type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "unknown"
 
 
 def run_implementation(
