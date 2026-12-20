@@ -1,0 +1,136 @@
+name: Junie PR review
+
+on:
+  workflow_run:
+    workflows: [Junie PR review signal]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: junie-review-event-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+env:
+  JUNIE_CLI_VERSION: "26.12.2"
+  JUNIE_CLI_BUILD: "4327.8"
+  JUNIE_MODEL: gpt-6.1-terra
+  JUNIE_REVIEW_TRUSTED_AUTHORS: ${{ vars.JUNIE_REVIEW_TRUSTED_AUTHORS || 'vamidojo' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      eligible: ${{ steps.context.outputs.eligible }}
+      pull_number: ${{ steps.context.outputs.pull_number }}
+      head_sha: ${{ steps.context.outputs.head_sha }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Validate source run and collect PR context
+        id: context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 scripts/junie_pr_workflow.py prepare
+          --event-file "$GITHUB_EVENT_PATH"
+          --context-file "$RUNNER_TEMP/junie-review-input/review-context.json"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Stage trusted review runner and context
+        if: steps.context.outputs.eligible == 'true'
+        run: |
+          cp scripts/junie_pr_workflow.py "$RUNNER_TEMP/junie-review-input/junie_pr_workflow.py"
+
+      - name: Upload trusted review input
+        if: steps.context.outputs.eligible == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-review-input
+          path: ${{ runner.temp }}/junie-review-input/
+          if-no-files-found: error
+          retention-days: 1
+
+  review:
+    needs: prepare
+    if: needs.prepare.outputs.eligible == 'true'
+    environment: junie-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    concurrency:
+      group: junie-review-pr-${{ needs.prepare.outputs.pull_number }}
+      cancel-in-progress: true
+    steps:
+      - name: Download trusted review input
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-review-input
+          path: ${{ runner.temp }}/junie-review-input
+
+      - name: Install pinned Junie CLI
+        run: |
+          curl --fail --silent --show-error --location \
+            https://junie.jetbrains.com/install.sh \
+            --output "$RUNNER_TEMP/install-junie.sh"
+          JUNIE_VERSION="$JUNIE_CLI_BUILD" bash "$RUNNER_TEMP/install-junie.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Analyze PR data with Junie
+        env:
+          JUNIE_API_KEY: ${{ secrets.JUNIE_API_KEY }}
+        run: |
+          python3 "$RUNNER_TEMP/junie-review-input/junie_pr_workflow.py" run \
+            --context-file "$RUNNER_TEMP/junie-review-input/review-context.json" \
+            --result-file "$RUNNER_TEMP/junie-review-result.json" \
+            --workspace-dir "$RUNNER_TEMP/junie-review-workspace"
+
+      - name: Upload validated review result
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-review-result
+          path: ${{ runner.temp }}/junie-review-result.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [prepare, review]
+    if: needs.prepare.outputs.eligible == 'true' && needs.review.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Download review input and validated result
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          path: ${{ runner.temp }}/junie-review-artifacts
+
+      - name: Revalidate head and publish one review comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/junie_pr_workflow.py publish \
+            --context-file "$RUNNER_TEMP/junie-review-artifacts/junie-review-input/review-context.json" \
+            --result-file "$RUNNER_TEMP/junie-review-artifacts/junie-review-result/junie-review-result.json"

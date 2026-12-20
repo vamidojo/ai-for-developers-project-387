@@ -1,0 +1,170 @@
+name: PR browser check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: pr-browser-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Initialize head-bound evidence record
+        run: |
+          python3 - "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/pr-browser-evidence.json" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          event = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          pull = event.get("pull_request")
+          head = pull.get("head") if isinstance(pull, dict) else None
+          expected_sha = head.get("sha") if isinstance(head, dict) else None
+          pull_number = pull.get("number") if isinstance(pull, dict) else None
+          if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_sha):
+              raise SystemExit("The PR head SHA is invalid")
+          if isinstance(pull_number, bool) or not isinstance(pull_number, int):
+              raise SystemExit("The PR number is invalid")
+
+          evidence = {
+              "pull_number": pull_number,
+              "expected_head_sha": expected_sha,
+              "actual_head_sha": None,
+              "result": "pending",
+              "stage": "checkout",
+              "test_started": False,
+              "workflow_run_url": f"{sys.argv[3]}/{sys.argv[4]}/actions/runs/{sys.argv[5]}",
+          }
+          Path(sys.argv[2]).write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+
+      - name: Checkout the exact PR head without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify the checked-out SHA
+        run: |
+          python3 - "$GITHUB_WORKSPACE" "$RUNNER_TEMP/pr-browser-evidence.json" "$EXPECTED_HEAD_SHA" <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          workspace = Path(sys.argv[1])
+          evidence_path = Path(sys.argv[2])
+          evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+          result = subprocess.run(
+              ["git", "rev-parse", "HEAD"],
+              cwd=workspace,
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          actual_sha = result.stdout.strip() if result.returncode == 0 else None
+          evidence["actual_head_sha"] = actual_sha
+          evidence["stage"] = "sha_check"
+          if actual_sha != sys.argv[3]:
+              evidence["result"] = "failure"
+              evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+              raise SystemExit("Checked-out HEAD does not match the requested PR head SHA")
+          evidence["stage"] = "dependencies"
+          evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+
+      - name: Install pinned tools and dependencies
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.0
+
+      - name: Install project dependencies
+        run: mise run install
+
+      - name: Install Chromium and system dependencies
+        run: npm --prefix frontend exec -- playwright install --with-deps chromium
+
+      - name: Record preparation failure when applicable
+        if: failure()
+        run: |
+          python3 - "$RUNNER_TEMP/pr-browser-evidence.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          if path.is_file():
+              evidence = json.loads(path.read_text(encoding="utf-8"))
+              if evidence.get("result") == "pending":
+                  evidence["result"] = "failure"
+                  path.write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+
+      - name: Run real FastAPI and Vite browser scenarios
+        run: |
+          set +e
+          actual_sha=$(git rev-parse HEAD)
+          if [ "$actual_sha" != "$EXPECTED_HEAD_SHA" ]; then
+            python3 - "$RUNNER_TEMP/pr-browser-evidence.json" "$actual_sha" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          evidence = json.loads(path.read_text(encoding="utf-8"))
+          evidence.update({"actual_head_sha": sys.argv[2], "result": "failure", "stage": "sha_check"})
+          path.write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+            exit 1
+          fi
+          python3 - "$RUNNER_TEMP/pr-browser-evidence.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          evidence = json.loads(path.read_text(encoding="utf-8"))
+          evidence.update({"actual_head_sha": evidence["expected_head_sha"], "stage": "e2e", "test_started": True, "result": "running"})
+          path.write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+          npm run test:e2e --prefix frontend -- --trace on --reporter=html
+          test_result=$?
+          python3 - "$RUNNER_TEMP/pr-browser-evidence.json" "$test_result" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          evidence = json.loads(path.read_text(encoding="utf-8"))
+          evidence["result"] = "passed" if sys.argv[2] == "0" else "failed"
+          path.write_text(json.dumps(evidence), encoding="utf-8")
+          PY
+          metadata_result=$?
+          if [ "$metadata_result" -ne 0 ]; then
+            exit "$metadata_result"
+          fi
+          exit "$test_result"
+
+      - name: Upload browser report, traces, and SHA metadata
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pr-browser-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/pr-browser-evidence.json
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: warn
+          retention-days: 7

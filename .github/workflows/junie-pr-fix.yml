@@ -1,0 +1,317 @@
+name: Junie PR fix
+
+run-name: Junie PR fix | ${{ github.event.workflow_run.display_title }} | source_run=${{ github.event.workflow_run.id }} source_attempt=${{ github.event.workflow_run.run_attempt }}
+
+on:
+  workflow_run:
+    workflows: [Junie issue assistant]
+    types: [completed]
+
+permissions: {}
+
+env:
+  JUNIE_CLI_VERSION: "26.12.2"
+  JUNIE_CLI_BUILD: "4327.8"
+  JUNIE_MODEL: gpt-6.1-terra
+  JUNIE_PR_FIX_TRUSTED_AUTHORS: ${{ vars.JUNIE_PR_FIX_TRUSTED_AUTHORS || 'vamidojo' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.context.outputs.eligible }}
+      pull_number: ${{ steps.context.outputs.pull_number }}
+      comment_id: ${{ steps.context.outputs.comment_id }}
+      head_sha: ${{ steps.context.outputs.head_sha }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Verify the source signal workflow and artifact
+        id: signal
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 scripts/junie_pr_workflow.py validate-fix-signal
+          --event-file "$GITHUB_EVENT_PATH"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Download identifier-only PR signal
+        if: steps.signal.outputs.eligible == 'true'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-signal
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/junie-pr-fix-signal
+
+      - name: Re-fetch and validate the original comment and PR
+        id: context
+        if: steps.signal.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 scripts/junie_pr_workflow.py prepare-fix
+          --event-file "$GITHUB_EVENT_PATH"
+          --signal-file "$RUNNER_TEMP/junie-pr-fix-signal/pr-fix-signal.json"
+          --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Stage trusted fix runner
+        if: steps.context.outputs.eligible == 'true'
+        run: |
+          cp scripts/junie_pr_workflow.py "$RUNNER_TEMP/junie-pr-fix-context/junie_pr_workflow.py"
+
+      - name: Upload trusted fix context
+        if: steps.context.outputs.eligible == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context/
+          if-no-files-found: error
+          retention-days: 1
+
+  admit:
+    needs: validate
+    if: needs.validate.outputs.eligible == 'true'
+    name: Admit PR fix #${{ needs.validate.outputs.pull_number }} comment ${{ needs.validate.outputs.comment_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: junie-pr-fix-budget-${{ needs.validate.outputs.pull_number }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.budget.outputs.eligible }}
+      status: ${{ steps.budget.outputs.status }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Download trusted fix context
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context
+
+      - name: Check retained trusted workflow history and reserve a slot
+        id: budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 scripts/junie_pr_workflow.py reserve-fix
+          --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Record PR fix reservation
+        if: steps.budget.outputs.eligible == 'true'
+        run: >-
+          python3 scripts/junie_pr_workflow.py record-fix-reservation
+          --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json"
+          --reservation-file "$RUNNER_TEMP/junie-pr-fix-reservation.json"
+
+      - name: Upload trusted reservation record
+        if: steps.budget.outputs.eligible == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-pr-fix-reservation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/junie-pr-fix-reservation.json
+          if-no-files-found: error
+          retention-days: 90
+
+  analyze:
+    needs: [validate, admit]
+    if: needs.admit.outputs.eligible == 'true'
+    environment: junie-pr-fix-agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Download trusted fix context
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context
+
+      - name: Install pinned Junie CLI
+        run: |
+          curl --fail --silent --show-error --location \
+            https://junie.jetbrains.com/install.sh \
+            --output "$RUNNER_TEMP/install-junie.sh"
+          JUNIE_VERSION="$JUNIE_CLI_BUILD" bash "$RUNNER_TEMP/install-junie.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Generate a constrained patch
+        env:
+          JUNIE_API_KEY: ${{ secrets.JUNIE_API_KEY }}
+        run: |
+          python3 "$RUNNER_TEMP/junie-pr-fix-context/junie_pr_workflow.py" run-fix \
+            --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json" \
+            --result-file "$RUNNER_TEMP/junie-pr-fix-result.json" \
+            --status-file "$RUNNER_TEMP/junie-pr-fix-status.json" \
+            --workspace-dir "$RUNNER_TEMP/junie-pr-fix-workspace"
+
+      - name: Upload validated fix response
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-pr-fix-result
+          path: ${{ runner.temp }}/junie-pr-fix-result.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload model status for reporting
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-pr-fix-status
+          path: ${{ runner.temp }}/junie-pr-fix-status.json
+          if-no-files-found: warn
+          retention-days: 1
+
+  apply:
+    needs: [validate, admit, analyze]
+    if: needs.admit.outputs.eligible == 'true' && needs.analyze.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      new_sha: ${{ steps.apply.outputs.new_sha }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          path: trusted
+          persist-credentials: false
+
+      - name: Checkout exact PR head without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.head_sha }}
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Download validated fix context and patch
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          path: ${{ runner.temp }}/junie-pr-fix-artifacts
+
+      - name: Validate head and apply only permitted changes
+        id: apply
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/trusted/scripts/junie_pr_workflow.py" apply-fix \
+            --context-file "$RUNNER_TEMP/junie-pr-fix-artifacts/junie-pr-fix-context/fix-context.json" \
+            --result-file "$RUNNER_TEMP/junie-pr-fix-artifacts/junie-pr-fix-result/junie-pr-fix-result.json" \
+            --checkout-dir "$GITHUB_WORKSPACE/target" >> "$GITHUB_OUTPUT"
+
+  push:
+    needs: [validate, admit, analyze, apply]
+    if: needs.admit.outputs.eligible == 'true' && needs.apply.result == 'success'
+    environment: junie-pr-fix-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      new_sha: ${{ steps.push.outputs.new_sha }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          path: trusted
+          persist-credentials: false
+
+      - name: Checkout reviewed PR head without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.head_sha }}
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Download trusted fix context
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context
+
+      - name: Recheck PR head and push one ordinary commit
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/trusted/scripts/junie_pr_workflow.py" push-fix \
+            --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json" \
+            --checkout-dir "$GITHUB_WORKSPACE/target" >> "$GITHUB_OUTPUT"
+
+  report:
+    needs: [validate, admit, analyze, apply, push]
+    if: always() && needs.validate.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Download trusted fix context
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-context
+          path: ${{ runner.temp }}/junie-pr-fix-context
+
+      - name: Download agent status when available
+        id: agent-status
+        continue-on-error: true
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-pr-fix-status
+          path: ${{ runner.temp }}/junie-pr-fix-status
+
+      - name: Publish only operational failure status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JUNIE_ADMIT_STATUS: ${{ needs.admit.outputs.status }}
+          JUNIE_ADMIT_RESULT: ${{ needs.admit.result }}
+          JUNIE_ANALYSIS_RESULT: ${{ needs.analyze.result }}
+          JUNIE_PUSH_RESULT: ${{ needs.push.result }}
+        run: |
+          python3 scripts/junie_pr_workflow.py report-fix \
+            --context-file "$RUNNER_TEMP/junie-pr-fix-context/fix-context.json" \
+            --status-file "$RUNNER_TEMP/junie-pr-fix-status/junie-pr-fix-status.json"

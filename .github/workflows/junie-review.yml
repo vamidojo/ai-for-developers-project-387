@@ -1,0 +1,16 @@
+name: Junie PR review signal
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Signal that a PR review may be needed
+        run: echo "PR review signal only; trusted validation runs separately."
