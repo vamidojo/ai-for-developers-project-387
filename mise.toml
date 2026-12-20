@@ -72,9 +72,13 @@ run = "npm test --prefix frontend"
 description = "Playwright: сквозной сценарий с реальным FastAPI"
 run = "npm run test:e2e --prefix frontend"
 
+[tasks."test:automation"]
+description = "Проверить фильтры и ограничения GitHub Actions для Junie"
+run = "python3 -m unittest discover -s scripts/tests -v"
+
 [tasks.test]
 description = "Запустить все тесты"
-depends = ["test:backend", "test:frontend", "test:e2e"]
+depends = ["test:automation", "test:backend", "test:frontend", "test:e2e"]
 
 [tasks.build]
 description = "Собрать фронтенд"

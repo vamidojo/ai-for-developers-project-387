@@ -1,0 +1,129 @@
+name: Junie issue triage
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+env:
+  JUNIE_CLI_VERSION: "26.12.2"
+  JUNIE_CLI_BUILD: "4327.8"
+  JUNIE_MODEL: gpt-6.1-terra
+
+concurrency:
+  group: junie-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event.repository.full_name == 'vamidojo/ai-for-developers-project-387' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      eligible: ${{ steps.context.outputs.eligible }}
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Filter issue and collect its context
+        id: context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 scripts/junie_issue_workflow.py prepare
+          --mode auto-triage
+          --event-file "$GITHUB_EVENT_PATH"
+          --context-file "$RUNNER_TEMP/issue-context.json"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Upload issue context
+        if: steps.context.outputs.eligible == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-context
+          path: ${{ runner.temp }}/issue-context.json
+          if-no-files-found: error
+          retention-days: 1
+
+  analyze:
+    needs: prepare
+    if: needs.prepare.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Download issue context
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          name: junie-context
+          path: ${{ runner.temp }}/junie-context
+
+      - name: Install pinned Junie CLI
+        run: |
+          curl --fail --silent --show-error --location \
+            https://junie.jetbrains.com/install.sh \
+            --output "$RUNNER_TEMP/install-junie.sh"
+          JUNIE_VERSION="$JUNIE_CLI_BUILD" bash "$RUNNER_TEMP/install-junie.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run preliminary triage only
+        env:
+          JUNIE_API_KEY: ${{ secrets.JUNIE_API_KEY }}
+        run: |
+          initial_head=$(git rev-parse HEAD)
+          initial_status=$(git status --porcelain --untracked-files=all)
+          python3 scripts/junie_issue_workflow.py run \
+            --context-file "$RUNNER_TEMP/junie-context/issue-context.json" \
+            --result-file "$RUNNER_TEMP/junie-result.json"
+          [[ "$initial_head" == "$(git rev-parse HEAD)" ]]
+          [[ "$initial_status" == "$(git status --porcelain --untracked-files=all)" ]]
+
+      - name: Upload validated triage response
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junie-response
+          path: ${{ runner.temp }}/junie-result.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [prepare, analyze]
+    if: needs.prepare.outputs.eligible == 'true' && needs.analyze.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Download prepared context and response
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v4.1.8
+        with:
+          path: ${{ runner.temp }}/junie-artifacts
+
+      - name: Publish clarification questions only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/junie_issue_workflow.py publish \
+            --context-file "$RUNNER_TEMP/junie-artifacts/junie-context/issue-context.json" \
+            --result-file "$RUNNER_TEMP/junie-artifacts/junie-response/junie-result.json"

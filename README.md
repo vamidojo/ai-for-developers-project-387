@@ -104,6 +104,23 @@ docker run --rm -p 10000:10000 call-calendar:local
 - Тикеты реализации: [`386#12`](https://github.com/vamidojo/ai-for-developers-project-386/issues/12), [`386#13`](https://github.com/vamidojo/ai-for-developers-project-386/issues/13), [`386#14`](https://github.com/vamidojo/ai-for-developers-project-386/issues/14), [`386#15`](https://github.com/vamidojo/ai-for-developers-project-386/issues/15), [`386#16`](https://github.com/vamidojo/ai-for-developers-project-386/issues/16), [`386#17`](https://github.com/vamidojo/ai-for-developers-project-386/issues/17), [`386#18`](https://github.com/vamidojo/ai-for-developers-project-386/issues/18), [`386#19`](https://github.com/vamidojo/ai-for-developers-project-386/issues/19).
 - [PR с реализацией MVP (`386#20`)](https://github.com/vamidojo/ai-for-developers-project-386/pull/20) и [задача по Docker (`386#22`)](https://github.com/vamidojo/ai-for-developers-project-386/issues/22).
 
+### Junie в GitHub Actions
+
+Используются два workflow, запускаемые на проверенном коде `main`:
+
+- [`junie.yml`](.github/workflows/junie.yml) отвечает на комментарии с командой `/junie` только от владельца репозитория `vamidojo`; комментарии к PR игнорируются. Доступны `/junie /triage`, `/junie /to-spec` и `/junie /to-tickets`.
+- [`junie-triage.yml`](.github/workflows/junie-triage.yml) автоматически делает только предварительный разбор новых Issues от доверенных участников (`OWNER`, `MEMBER`, `COLLABORATOR`) и задаёт уточняющие вопросы. Он пропускает ботов, недоверенных/внешних авторов, уже классифицированные Issues, спецификации и тикеты.
+
+Для запуска добавьте `JUNIE_API_KEY` в Settings → Secrets and variables → Actions. В workflow закреплены Junie CLI `26.12.2` и модель `gpt-6.1-terra`. GitHub-контекст включает описание Issue и всю переписку; содержимое считается недоверенными данными. Инструкции `docs/agents/triage-labels.md` задают state-метки, категории навыка — `bug` и `enhancement`.
+
+Оба workflow используют тайм-аут и общий `concurrency` по номеру Issue. Задание Junie получает только `contents: read` и `JUNIE_API_KEY`; `GH_TOKEN` от `GITHUB_TOKEN` выдаётся отдельным шагам чтения и публикации, а job публикации ограничен `issues: write`. Токен записи кода не используется, checkout не сохраняет credentials, комментарий не подставляется в shell-команду. Автотриаж может оставить только вопросы и не меняет код, метки или состояние задачи.
+
+`/junie /to-spec` и `/junie /to-tickets` публикуют только черновик-комментарий. План не считается согласованным автоматически: после проверки владельцем отправьте отдельный комментарий `/junie approve spec` или `/junie approve tickets`; только тогда workflow создаст Issue(ы) с меткой `ready-for-agent`. Эти команды доступны только владельцу и только при наличии соответствующего предыдущего черновика.
+
+Для этого проекта выбран Junie вместо OpenCode: Junie CLI предоставляет официальный headless-режим для CI, а инструкции курса и навыки Matt Pocock можно использовать без привязки к OpenCode. Здесь запущен именно закреплённый CLI, а не действие Junie, создающее PR: раздельные jobs позволяют не передавать Junie GitHub-токен с правами записи Issues. OpenCode-конфигурация и `opencode.json` не нужны; их роль выполняют проверяемый Python gate, ограничения результата, права jobs и ручное подтверждение.
+
+Источники: [Junie headless mode](https://junie.jetbrains.com/docs/junie-headless.html), [Junie on GitHub](https://junie.jetbrains.com/docs/junie-on-github.html), [пример автотриажа Хекслета](https://github.com/hexlet-components/opencode-github-workflows/blob/main/.github/workflows/opencode-triage.yml).
+
 Release Please перенесён с базовой версией `0.1.0`, но не выпускает релизы без переменной репозитория `ENABLE_RELEASE_PLEASE=true`. Включение согласовывается отдельно после проверки отсчёта версий без старых тегов и разрешения GitHub Actions создавать pull requests.
 
 ---

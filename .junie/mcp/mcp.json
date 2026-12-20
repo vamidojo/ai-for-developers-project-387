@@ -1,7 +1,10 @@
 {
   "mcpServers": {
     "render": {
-      "url": "https://mcp.render.com/mcp"
+      "url": "https://mcp.render.com/mcp",
+      "headers": {
+        "Authorization": "Bearer rnd_11OG6aCk9nGEtvlMx4H4Up8GYfAn"
+      }
     }
   }
 }
