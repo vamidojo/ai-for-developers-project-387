@@ -301,8 +301,23 @@ def _implementation_prompt(context_file: Path, context: dict[str, Any]) -> str:
 def _parse_agent_result(stdout: str) -> dict[str, str]:
     try:
         envelope = json.loads(stdout)
-        raw_result = envelope.get("result") if isinstance(envelope, dict) else None
-        result = json.loads(raw_result) if isinstance(raw_result, str) else None
+    except json.JSONDecodeError as error:
+        raise WorkflowError(
+            "Junie returned an invalid implementation result"
+        ) from error
+    raw_result = envelope.get("result") if isinstance(envelope, dict) else None
+    if not isinstance(raw_result, str):
+        raise WorkflowError("Junie returned an invalid implementation result")
+    raw_result = raw_result.strip()
+    fenced_result = re.fullmatch(
+        r"```json[ \t]*\r?\n(?P<json>.*?)\r?\n```",
+        raw_result,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if fenced_result is not None:
+        raw_result = fenced_result.group("json")
+    try:
+        result = json.loads(raw_result)
     except json.JSONDecodeError as error:
         raise WorkflowError(
             "Junie returned an invalid implementation result"

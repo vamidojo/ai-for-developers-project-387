@@ -31,6 +31,7 @@ from scripts.junie_implement_workflow import (
     _untracked_paths,
     _validate_changed_paths,
     _validate_context,
+    _parse_agent_result,
     apply_implementation_patch,
     publish_implementation,
     run_implementation,
@@ -375,12 +376,51 @@ class PatchValidationTests(unittest.TestCase):
             self.assertIn("Booking creation and owner display", pr_body)
 
 
+class AgentResultParsingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.result = {
+            "summary": "Add an approved booking behavior.",
+            "risk": "The booking flow changes.",
+            "rollback": "Revert the commit and recheck booking.",
+        }
+
+    def test_parse_agent_result_accepts_plain_json(self) -> None:
+        stdout = json.dumps({"result": json.dumps(self.result)})
+
+        self.assertEqual(self.result, _parse_agent_result(stdout))
+
+    def test_parse_agent_result_accepts_a_markdown_json_fence(self) -> None:
+        stdout = json.dumps({"result": f"```json\n{json.dumps(self.result)}\n```"})
+
+        self.assertEqual(self.result, _parse_agent_result(stdout))
+
+    def test_parse_agent_result_rejects_ambiguous_or_invalid_results(self) -> None:
+        fenced = f"```json\n{json.dumps(self.result)}\n```"
+        invalid_results = (
+            f"Introductory text\n{fenced}",
+            f"{fenced}\nAdditional text",
+            f"{fenced}\n{fenced}",
+            "```json\nnot JSON\n```",
+            json.dumps({"summary": "Summary only"}),
+        )
+
+        for raw_result in invalid_results:
+            with self.subTest(raw_result=raw_result):
+                stdout = json.dumps({"result": raw_result})
+                with self.assertRaisesRegex(
+                    WorkflowError, "Junie returned an invalid implementation result"
+                ):
+                    _parse_agent_result(stdout)
+
+
 class JunieExecutionTests(unittest.TestCase):
     def test_agent_has_write_workspace_but_no_github_tokens_or_mcp(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "repo"
             init_repository(workspace)
+            fenced_workspace = root / "fenced-repo"
+            init_repository(fenced_workspace)
             context_file = root / "context.json"
             context_file.write_text(
                 json.dumps(implementation_context()), encoding="utf-8"
@@ -402,24 +442,30 @@ class JunieExecutionTests(unittest.TestCase):
                         0,
                         stdout=f"Junie version: {JUNIE_VERSION} ({JUNIE_BUILD})",
                     )
-                (workspace / "src").mkdir()
-                (workspace / "src" / "booking.py").write_text(
+                agent_workspace = Path(kwargs["cwd"])
+                (agent_workspace / "src").mkdir(exist_ok=True)
+                (agent_workspace / "src" / "booking.py").write_text(
                     "def create_booking():\n    return True\n", encoding="utf-8"
+                )
+                result_json = json.dumps(
+                    {
+                        "summary": "Add an approved booking behavior.",
+                        "risk": "The booking flow changes.",
+                        "rollback": "Revert the commit and recheck booking.",
+                    }
+                )
+                agent_calls = [
+                    call for call in calls if call["command"][1] != "--version"
+                ]
+                raw_result = (
+                    f"```json\n{result_json}\n```"
+                    if len(agent_calls) == 2
+                    else result_json
                 )
                 return subprocess.CompletedProcess(
                     command,
                     0,
-                    stdout=json.dumps(
-                        {
-                            "result": json.dumps(
-                                {
-                                    "summary": "Add an approved booking behavior.",
-                                    "risk": "The booking flow changes.",
-                                    "rollback": "Revert the commit and recheck booking.",
-                                }
-                            )
-                        }
-                    ),
+                    stdout=json.dumps({"result": raw_result}),
                 )
 
             environment = {
@@ -451,25 +497,45 @@ class JunieExecutionTests(unittest.TestCase):
                     context_file, patch_file, metadata_file, workspace
                 )
 
-            agent_call = calls[-1]
-            command = agent_call["command"]
-            agent_environment = agent_call["env"]
-            self.assertIn("--mcp-default-locations", command)
-            self.assertEqual(
-                "false", command[command.index("--mcp-default-locations") + 1]
-            )
-            for key in (
-                "GH_TOKEN",
-                "GITHUB_TOKEN",
-                "AGENT_GITHUB_TOKEN",
-                "JUNIE_API_KEY",
-                "ACTIONS_RUNTIME_TOKEN",
-                "GITHUB_WORKSPACE",
-            ):
-                self.assertNotIn(key, agent_environment)
             self.assertEqual("912", str(metadata["run_id"]))
             self.assertTrue(patch_file.is_file())
             self.assertTrue(metadata_file.is_file())
+
+            fenced_patch_file = root / "fenced-implementation.patch"
+            fenced_metadata_file = root / "fenced-metadata.json"
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch.object(workflow.subprocess, "run", side_effect=fake_run),
+                patch.object(workflow, "_install_allowlist"),
+            ):
+                fenced_metadata = run_implementation(
+                    context_file,
+                    fenced_patch_file,
+                    fenced_metadata_file,
+                    fenced_workspace,
+                )
+
+            self.assertEqual(metadata["summary"], fenced_metadata["summary"])
+            self.assertTrue(fenced_patch_file.is_file())
+            self.assertTrue(fenced_metadata_file.is_file())
+            agent_calls = [call for call in calls if call["command"][1] != "--version"]
+            self.assertEqual(2, len(agent_calls))
+            for agent_call in agent_calls:
+                command = agent_call["command"]
+                agent_environment = agent_call["env"]
+                self.assertIn("--mcp-default-locations", command)
+                self.assertEqual(
+                    "false", command[command.index("--mcp-default-locations") + 1]
+                )
+                for key in (
+                    "GH_TOKEN",
+                    "GITHUB_TOKEN",
+                    "AGENT_GITHUB_TOKEN",
+                    "JUNIE_API_KEY",
+                    "ACTIONS_RUNTIME_TOKEN",
+                    "GITHUB_WORKSPACE",
+                ):
+                    self.assertNotIn(key, agent_environment)
 
 
 class WorkflowRoutingTests(unittest.TestCase):
