@@ -633,7 +633,7 @@ def run_agent(context_path: Path, result_path: Path) -> None:
                 "--project",
                 str(_workflow_root()),
                 "--output-format",
-                "text",
+                "json",
                 "--task",
                 prompt,
             ],
@@ -648,10 +648,18 @@ def run_agent(context_path: Path, result_path: Path) -> None:
     if process.returncode != 0:
         raise WorkflowError(f"Junie CLI failed with exit code {process.returncode}")
     try:
-        raw_response = json.loads(process.stdout.strip())
+        envelope = json.loads(process.stdout)
     except json.JSONDecodeError as error:
-        raise WorkflowError("Junie did not return a valid JSON response") from error
+        raise WorkflowError("Junie did not return valid JSON output") from error
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), str):
+        raise WorkflowError("Junie JSON output is missing its result text")
+    try:
+        raw_response = json.loads(envelope["result"])
+    except json.JSONDecodeError as error:
+        raise WorkflowError("Junie result is not valid JSON") from error
     validated = validate_agent_result(context, raw_response)
+    if context.get("mode") == "auto-triage":
+        validated = {"questions": validated["questions"]}
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(validated, ensure_ascii=False), encoding="utf-8")
 

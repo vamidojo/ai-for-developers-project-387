@@ -1,15 +1,20 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from scripts.junie_issue_workflow import (
     DEFAULT_MODEL,
+    JUNIE_BUILD,
+    JUNIE_VERSION,
     REPOSITORY,
     SPEC_MARKER,
     TICKETS_MARKER,
@@ -21,6 +26,7 @@ from scripts.junie_issue_workflow import (
     load_triage_labels,
     prepare_context,
     publish_result,
+    run_agent,
     validate_agent_result,
 )
 
@@ -290,6 +296,84 @@ class ReviewAndPublicationTests(unittest.TestCase):
             api = FakeAPI()
             publish_result(context_path, result_path, api, LABELS)
         self.assertEqual([], api.posted)
+
+
+class AgentRunnerTests(unittest.TestCase):
+    def _run_agent(self, output: str, result_path: Path, context_path: Path) -> None:
+        version = SimpleNamespace(
+            returncode=0,
+            stdout=f"Junie version: {JUNIE_VERSION} ({JUNIE_BUILD})",
+            stderr="",
+        )
+        response = SimpleNamespace(returncode=0, stdout=output, stderr="")
+        with patch.dict(os.environ, {"JUNIE_API_KEY": "test-key"}, clear=True):
+            with patch(
+                "scripts.junie_issue_workflow.subprocess.run",
+                side_effect=[version, response],
+            ) as run:
+                run_agent(context_path, result_path)
+        return run
+
+    def test_json_output_runs_through_publisher_without_schema_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            context_path = Path(temporary_directory) / "context.json"
+            result_path = Path(temporary_directory) / "result.json"
+            context = {
+                "mode": "auto-triage",
+                "intent": "automatic",
+                "repository": REPOSITORY,
+                "issue_number": 17,
+                "trigger_comment_id": None,
+                "comments": [],
+            }
+            context_path.write_text(json.dumps(context), encoding="utf-8")
+            output = json.dumps(
+                {"result": json.dumps({"questions": ["Which calendar view?"]})}
+            )
+            run = self._run_agent(output, result_path, context_path)
+
+            self.assertEqual(
+                {"questions": ["Which calendar view?"]},
+                json.loads(result_path.read_text(encoding="utf-8")),
+            )
+            command = run.call_args_list[1].args[0]
+            self.assertEqual("json", command[command.index("--output-format") + 1])
+
+            class FakeAPI:
+                def __init__(self) -> None:
+                    self.posted: list[tuple[int, str]] = []
+
+                def create_comment(self, issue_number: int, body: str) -> dict[str, Any]:
+                    self.posted.append((issue_number, body))
+                    return {}
+
+            api = FakeAPI()
+            publish_result(context_path, result_path, api, LABELS)
+
+        self.assertEqual(1, len(api.posted))
+        self.assertIn("Which calendar view?", api.posted[0][1])
+
+    def test_malformed_envelopes_and_invalid_responses_fail_closed(self) -> None:
+        invalid_outputs = (
+            "not json",
+            json.dumps({"other": "missing result"}),
+            json.dumps({"result": "not json"}),
+            json.dumps({"result": json.dumps({"questions": []})}),
+            json.dumps(
+                {"result": json.dumps({"questions": ["Question?"], "action": "comment"})}
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            context_path = Path(temporary_directory) / "context.json"
+            context_path.write_text(
+                json.dumps({"mode": "auto-triage", "repository": REPOSITORY}),
+                encoding="utf-8",
+            )
+            for index, output in enumerate(invalid_outputs):
+                result_path = Path(temporary_directory) / f"result-{index}.json"
+                with self.subTest(output=output), self.assertRaises(WorkflowError):
+                    self._run_agent(output, result_path, context_path)
+                self.assertFalse(result_path.exists())
 
 
 if __name__ == "__main__":
