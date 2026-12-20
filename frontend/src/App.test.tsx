@@ -381,6 +381,15 @@ test('подтверждает бронирование через SDK толь�
   fireEvent.change(screen.getByLabelText('Имя'), {
     target: { value: '  Ada Lovelace  ' },
   })
+  fireEvent.change(screen.getByLabelText('Заметка'), {
+    target: { value: ` ${'😀'.repeat(501)} ` },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить запись' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('не более 500 символов')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  fireEvent.change(screen.getByLabelText('Заметка'), {
+    target: { value: '   ' },
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Подтвердить запись' }))
 
   const confirmation = await screen.findByRole('region', {
@@ -871,6 +880,7 @@ test('показывает ближайшие встречи в Berlin time и �
       meetingTypeId: 'intro-call',
       meetingTypeTitle: 'Знакомство',
       guestName: 'Ada Lovelace',
+      note: '<b>Тема</b>',
       startsAt: '2026-03-30T07:00:00Z',
       endsAt: '2026-03-30T07:20:00Z',
     },
@@ -893,11 +903,14 @@ test('показывает ближайшие встречи в Berlin time и �
   expect(meetings).toHaveLength(2)
   expect(meetings[0]).toHaveTextContent('Знакомство')
   expect(meetings[0]).toHaveTextContent('Ada Lovelace')
+  expect(meetings[0]).toHaveTextContent('Заметка: <b>Тема</b>')
+  expect(meetings[0].querySelector('b')).toBeNull()
   expect(meetings[0]).toHaveTextContent('09:00')
   expect(meetings[0]).toHaveTextContent('09:00–09:20')
   expect(meetings[0]).toHaveTextContent('время Берлина')
   expect(meetings[1]).toHaveTextContent('Повторная встреча')
   expect(meetings[1]).toHaveTextContent('Grace Hopper')
+  expect(meetings[1]).not.toHaveTextContent('Заметка:')
 
   fireEvent.change(screen.getByLabelText('ID'), {
     target: { value: 'draft-id' },

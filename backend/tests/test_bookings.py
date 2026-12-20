@@ -74,6 +74,88 @@ def test_booking_confirmation_uses_server_end_and_hides_guest_name() -> None:
     assert "guestName" not in booking
 
 
+def test_booking_note_is_trimmed_and_shown_with_the_upcoming_meeting() -> None:
+    client = _create_client()
+    response = client.post(
+        "/api/bookings",
+        json={
+            **_booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada"),
+            "note": "  Discuss the project  ",
+        },
+    )
+
+    assert response.status_code == 201
+    assert "note" not in response.json()
+    meetings = client.get("/api/owner/upcoming-meetings").json()
+    assert len(meetings) == 1
+    assert meetings[0]["id"] == response.json()["id"]
+    assert meetings[0]["note"] == "Discuss the project"
+
+
+@pytest.mark.parametrize("note", ["", " \t\n", "\ufeff\u00a0"])
+def test_empty_booking_note_is_omitted(note: str) -> None:
+    client = _create_client()
+    response = client.post(
+        "/api/bookings",
+        json={**_booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada"), "note": note},
+    )
+    assert response.status_code == 201
+    assert "note" not in client.get("/api/owner/upcoming-meetings").json()[0]
+
+
+def test_booking_note_limit_is_applied_after_trimming() -> None:
+    client = _create_client()
+    body = _booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada")
+    too_long = client.post("/api/bookings", json={**body, "note": " " + "x" * 501 + " "})
+    assert too_long.status_code == 422
+    assert too_long.json() == {
+        "code": "VALIDATION_FAILED",
+        "fieldErrors": [{"field": "note", "code": "OUT_OF_RANGE"}],
+    }
+    accepted = client.post("/api/bookings", json={**body, "note": " " + "x" * 500 + " "})
+    assert accepted.status_code == 201
+    assert client.get("/api/owner/upcoming-meetings").json()[0]["note"] == "x" * 500
+
+
+def test_booking_note_limit_counts_unicode_characters() -> None:
+    client = _create_client()
+    body = _booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada")
+    too_long = client.post("/api/bookings", json={**body, "note": "😀" * 501})
+    assert too_long.status_code == 422
+    accepted = client.post("/api/bookings", json={**body, "note": " \ufeff" + "😀" * 500 + " "})
+    assert accepted.status_code == 201
+    assert client.get("/api/owner/upcoming-meetings").json()[0]["note"] == "😀" * 500
+
+
+@pytest.mark.parametrize("note", [None, 42, False, [], {}])
+def test_booking_note_rejects_non_strings(note: object) -> None:
+    response = _create_client().post(
+        "/api/bookings",
+        json={**_booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada"), "note": note},
+    )
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "VALIDATION_FAILED",
+        "fieldErrors": [{"field": "note", "code": "INVALID_FORMAT"}],
+    }
+
+
+@pytest.mark.parametrize("with_note", [True, False])
+def test_taken_slot_with_or_without_note_does_not_create_another_booking(with_note: bool) -> None:
+    client = _create_client()
+    body = _booking_request("intro-call", "2026-01-06T08:00:00Z", "Ada")
+    first = client.post("/api/bookings", json={**body, "note": "First"})
+    second = client.post(
+        "/api/bookings", json={**body, **({"note": "Second"} if with_note else {})}
+    )
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert second.json() == {"code": "SLOT_TAKEN"}
+    meetings = client.get("/api/owner/upcoming-meetings").json()
+    assert len(meetings) == 1
+    assert meetings[0]["note"] == "First"
+
+
 def test_sequential_cross_type_booking_conflict() -> None:
     client = _create_client()
     first = client.post(

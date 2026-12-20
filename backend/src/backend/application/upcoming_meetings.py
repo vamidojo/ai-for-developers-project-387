@@ -26,6 +26,7 @@ def get_upcoming_meetings(
                 guest_name=booking.guest_name,
                 starts_at=booking.starts_at,
                 ends_at=booking.ends_at,
+                note=booking.note or None,
             )
             for booking in upcoming_bookings
         ]

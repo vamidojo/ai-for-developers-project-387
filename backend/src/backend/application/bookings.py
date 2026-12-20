@@ -57,6 +57,7 @@ def create_booking(
             starts_at=request.starts_at,
             ends_at=ends_at,
             guest_name=request.guest_name,
+            note=request.note,
         )
         calendar.add_booking(record)
         return BookingConfirmation(

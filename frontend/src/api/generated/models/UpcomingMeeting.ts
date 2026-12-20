@@ -43,6 +43,10 @@ export interface UpcomingMeeting {
      * Конец встречи в UTC.
      */
     endsAt: string;
+    /**
+     * Публичная заметка после обрезки пробелов; отсутствует, если она пуста.
+     */
+    note?: string;
 }
 
 /**
@@ -74,6 +78,7 @@ export function UpcomingMeetingFromJSONTyped(json: any, ignoreDiscriminator: boo
         'guestName': json['guestName'],
         'startsAt': json['startsAt'],
         'endsAt': json['endsAt'],
+        'note': json['note'] == null ? undefined : json['note'],
     };
 }
 
@@ -94,6 +99,7 @@ export function UpcomingMeetingToJSONTyped(value?: UpcomingMeeting | null, ignor
         'guestName': value['guestName'],
         'startsAt': value['startsAt'],
         'endsAt': value['endsAt'],
+        'note': value['note'],
     };
 }
 

@@ -11,7 +11,11 @@ from backend.storage.calendar import CalendarStore
 router = APIRouter()
 
 
-@router.get("/owner/upcoming-meetings", response_model=list[UpcomingMeeting])
+@router.get(
+    "/owner/upcoming-meetings",
+    response_model=list[UpcomingMeeting],
+    response_model_exclude_none=True,
+)
 def get_owner_upcoming_meetings(
     request: Request,
     response: Response,

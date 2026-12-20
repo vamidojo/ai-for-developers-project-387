@@ -71,6 +71,10 @@ test('owner creates a meeting type and guest books it through the real API', asy
     .first()
     .click()
   await page.getByLabel('Имя').fill('Ada Browser')
+  await expect(page.getByText(/Заметка публична/)).toContainText(
+    'не указывайте конфиденциальные данные',
+  )
+  await page.getByLabel('Заметка').fill('  <b>Тема встречи</b>  ')
 
   const bookingResponse = page.waitForResponse(
     (response) =>
@@ -83,6 +87,7 @@ test('owner creates a meeting type and guest books it through the real API', asy
   expect(JSON.parse(response.request().postData() ?? '{}')).toMatchObject({
     meetingTypeId: 'browser-intro',
     guestName: 'Ada Browser',
+    note: '<b>Тема встречи</b>',
   })
   await expect(page.getByText('Вы записаны на встречу')).toBeVisible()
   await expect(
@@ -107,4 +112,6 @@ test('owner creates a meeting type and guest books it through the real API', asy
   await expect(meeting).toHaveCount(1)
   await expect(meeting).toContainText('Разговор с командой')
   await expect(meeting).toContainText('09:00–09:20 (время Берлина)')
+  await expect(meeting).toContainText('<b>Тема встречи</b>')
+  await expect(meeting.locator('b')).toHaveCount(0)
 })
